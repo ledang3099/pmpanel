@@ -313,9 +313,11 @@ function lgSystem() {
     lgPost('/logs/system_list', {}, function (list) {
         if (!list) return;
         var items = list.map(function (x) {
+            // journald 条目没有对应文件, 直接显示标题
+            if (x.journal) return { key: x.name, title: x.title, extra: 'journald', tip: x.log_file, raw: x };
             return { key: x.name, title: LG_SYS_TITLE[x.name] ? LG_SYS_TITLE[x.name] + ' (' + x.name + ')' : (x.title && x.title != x.name ? x.title + ' (' + x.name + ')' : x.name), extra: toSize(x.size), tip: x.log_file, raw: x };
         });
-        var prio = ['auth.log', 'secure', 'syslog', 'messages', 'kern.log', 'wtmp', 'btmp'];
+        var prio = ['auth.log', 'secure', 'journal:auth', 'syslog', 'messages', 'journal:system', 'kern.log', 'wtmp', 'btmp'];
         items.sort(function (a, b) {
             var ia = prio.indexOf(a.key), ib = prio.indexOf(b.key);
             return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.key.localeCompare(b.key);
@@ -327,7 +329,7 @@ function lgSystem() {
                 box: '#lyView',
                 load: function (p, cb) { lgPost('/logs/system_log', { name: cur.name, lines: p.lines, search: p.search }, cb); },
                 clear: null,
-                download: function () { return /^(wtmp|btmp|utmp|lastlog)/.test(cur.name.split('/').pop()) ? null : cur.log_file; }
+                download: function () { return cur.journal || /^(wtmp|btmp|utmp|lastlog)/.test(cur.name.split('/').pop()) ? null : cur.log_file; }
             });
         };
         var render = function (filter) {
