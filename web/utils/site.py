@@ -188,16 +188,23 @@ class sites(object):
         return ''
 
     def createRootDir(self, path):
+        import subprocess
         autoInit = False
         if not os.path.exists(path):
             autoInit = True
             os.makedirs(path)
-        if not mw.isAppleSystem():
-            mw.execShell('chown -R www:www ' + _q(path))
+            # 先写默认页, 再统一设置属主, 否则默认页的属主是 root
+            mw.writeFile(path + '/index.html', 'Work has started!!!')
 
         if autoInit:
-            mw.writeFile(path + '/index.html', 'Work has started!!!')
-            mw.execShell('chmod -R 755 ' + _q(path))
+            # 新建的网站: 目录 755, 文件 644(不给文件可执行权限)
+            subprocess.run(['find', path, '-type', 'd', '-exec', 'chmod', '755', '{}', '+'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(['find', path, '-type', 'f', '-exec', 'chmod', '644', '{}', '+'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not mw.isAppleSystem():
+            # 网站目录及其中所有文件属主为 www(OpenResty/PHP-FPM 的运行用户)
+            subprocess.run(['chown', '-R', 'www:www', path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def add(self, site_info, port, ps, path, version):
         site_root_dir = mw.getWwwDir()

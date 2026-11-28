@@ -438,12 +438,14 @@ def createFile(file_path):
         if not os.path.exists(_path):
             os.makedirs(_path)
         open(file_path, 'w+').close()
-        setFileAccept(file)
+        setFileAccept(file_path)
+        # 新建的普通文件不需要可执行权限
+        os.chmod(file_path, 0o644)
         msg = mw.getInfo('创建文件[{1}]成功!', (file_path,))
         mw.writeLog('文件管理', msg)
         return mw.returnData(True, '文件创建成功!')
     except Exception as e:
-        return mw.returnData(True, '文件创建失败:'+str(e))
+        return mw.returnData(False, '文件创建失败:'+str(e))
 
 def createDir(path):
     try:
