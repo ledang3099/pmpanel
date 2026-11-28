@@ -29,6 +29,49 @@ def fail(msg, data=None):
     return mw.returnData(False, msg, data)
 
 
+# journald 中与传统日志文件对应的条目: 名称 -> (标题, journalctl 匹配条件, 存在时不再显示的日志文件)
+JOURNAL_LOGS = {
+    'journal:auth': {
+        'title': '认证日志(SSH 登录/sudo, journald)',
+        # syslog facility 4=auth, 10=authpriv, 即 auth.log/secure 的内容
+        'match': ['SYSLOG_FACILITY=4', 'SYSLOG_FACILITY=10'],
+        'files': {'auth.log', 'secure'},
+    },
+    'journal:system': {
+        'title': '系统日志(journald)',
+        'match': [],
+        'files': {'syslog', 'messages'},
+    },
+}
+
+
+def journalAvailable():
+    import shutil
+    return shutil.which('journalctl') is not None and os.path.isdir('/run/systemd/system')
+
+
+def journalTail(match, lines=200, search=''):
+    '''读取 journald 最后 lines 行(short-iso 格式); 有关键词时在最近的记录中过滤'''
+    import subprocess
+    try:
+        lines = max(1, min(MAX_LINES, int(lines)))
+    except (TypeError, ValueError):
+        lines = 200
+    want = lines if not search else MAX_LINES * 10
+    cmd = ['journalctl', '--no-pager', '-q', '-o', 'short-iso', '-n', str(want)] + list(match)
+    try:
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=60, text=True, errors='ignore')
+        text = p.stdout.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        text = []
+    if search:
+        kw = search.lower()
+        text = [l for l in text if kw in l.lower()]
+    return {'lines': text[-lines:], 'size': 0, 'exists': True, 'mtime': int(time.time()),
+            'path': 'journalctl ' + ' '.join(match)}
+
+
 def tail(path, lines=200, search='', max_bytes=32 * 1024 * 1024):
     '''读取文件最后 lines 行; 有关键词时在末尾 max_bytes 范围内过滤'''
     try:
@@ -298,12 +341,24 @@ class LogCenter(object):
 
     def systemFiles(self):
         import utils.adult_log as adult_log
-        return adult_log.getAuditLogsFiles()
+        files = adult_log.getAuditLogsFiles()
+        # 只用 journald 的系统(如 Debian 12+ 默认不装 rsyslog)没有 auth.log/syslog,
+        # 登录、sudo 等记录只在 journal 里, 补充对应的 journald 条目
+        names = set(f['name'] for f in files)
+        extra = []
+        if journalAvailable():
+            for key, info in JOURNAL_LOGS.items():
+                if not names.intersection(info['files']):
+                    extra.append({'name': key, 'title': info['title'], 'log_file': 'journalctl ' + ' '.join(info['match']),
+                                  'size': 0, 'journal': True, 'uptime': time.time()})
+        return extra + files
 
     def systemLog(self, name, lines=200, search=''):
         files = {f['name']: f for f in self.systemFiles()}
         if name not in files:
             return fail('日志文件不存在')
+        if files[name].get('journal'):
+            return ok('OK', journalTail(JOURNAL_LOGS[name]['match'], lines, search))
         base = name.split('/')[-1]
         # 二进制登录记录(wtmp/btmp/lastlog)交给原有的解析函数
         if re.match(r'^(wtmp|btmp|utmp|lastlog)', base):

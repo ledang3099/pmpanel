@@ -80,6 +80,27 @@ class SshLogTests(unittest.TestCase):
             f.write('2026-11-27T10:00:00+00:00 vm sshd[1]: Accepted password for bob from 192.0.2.9 port 2 ssh2\n')
         self.assertEqual(len(self.m.records()), 7)
 
+    def test_invalid_user_without_password_attempt_counts_as_failure(self):
+        # 扫描器常见: 只有 "Invalid user" 行, 没有 "Failed password" 行
+        with open(self.log, 'a') as f:
+            f.write('2026-11-28T23:52:12+08:00 vm sshd-session[837148]: Invalid user scan from 198.51.100.20 port 48660\n')
+            f.write('2026-11-28T23:52:12+08:00 vm sshd-session[837148]: Connection closed by invalid user scan 198.51.100.20 port 48660 [preauth]\n')
+        rows = [r for r in self.m.records() if r['user'] == 'scan']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['status'], 0)
+        self.assertEqual(rows[0]['method'], 'invalid_user')
+        self.assertEqual(rows[0]['ip'], '198.51.100.20')
+        listed = [r for r in self.m.getLogs(status='fail', limit=100)['data']['list'] if r['user'] == 'scan']
+        self.assertEqual(listed[0]['method_name'], '用户不存在')
+
+    def test_invalid_user_not_double_counted_with_failed_password(self):
+        with open(self.log, 'a') as f:
+            f.write('2026-11-28T23:00:00+08:00 vm sshd-session[900]: Invalid user guess from 198.51.100.30 port 5000\n')
+            f.write('2026-11-28T23:00:02+08:00 vm sshd-session[900]: Failed password for invalid user guess from 198.51.100.30 port 5000 ssh2\n')
+        rows = [r for r in self.m.records() if r['user'] == 'guess']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['method'], 'password')
+
     def test_rejects_bad_settings(self):
         self.assertFalse(self.m.setValues({'Port': '0'})['status'])
         self.assertFalse(self.m.setValues({'Banner': '/etc/shadow'})['status'])

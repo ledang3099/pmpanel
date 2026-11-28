@@ -49,8 +49,8 @@ LOG_FILES = ['/var/log/auth.log', '/var/log/secure']
 MONTHS = {m: i for i, m in enumerate(
     ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], 1)}
 
-RE_ISO = re.compile(r'^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})\S*\s+\S+\s+(sshd(?:-session)?)\[\d+\]:\s+(.*)$')
-RE_BSD = re.compile(r'^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\s+\S+\s+(sshd(?:-session)?)\[\d+\]:\s+(.*)$')
+RE_ISO = re.compile(r'^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})\S*\s+\S+\s+(sshd(?:-session)?)\[(\d+)\]:\s+(.*)$')
+RE_BSD = re.compile(r'^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\s+\S+\s+(sshd(?:-session)?)\[(\d+)\]:\s+(.*)$')
 RE_ACCEPT = re.compile(r'^Accepted (\S+) for (\S+) from (\S+) port (\d+)')
 RE_FAIL = re.compile(r'^Failed (\S+) for (invalid user )?(\S+) from (\S+) port (\d+)')
 RE_INVALID = re.compile(r'^Invalid user (\S*) from (\S+) port (\d+)')
@@ -61,6 +61,7 @@ METHOD_NAME = {
     'keyboard-interactive/pam': '密码',
     'none': '无',
     'gssapi-with-mic': 'GSSAPI',
+    'invalid_user': '用户不存在',
 }
 
 
@@ -507,7 +508,8 @@ class SshManage(object):
         m = RE_ISO.match(line)
         if m:
             ts = m.group(1) + ' ' + m.group(2)
-            msg = m.group(4)
+            pid = m.group(4)
+            msg = m.group(5)
         else:
             m = RE_BSD.match(line)
             if not m:
@@ -516,16 +518,33 @@ class SshManage(object):
             if not mon:
                 return None
             ts = '%04d-%02d-%02d %s' % (year_now, mon, int(m.group(2)), m.group(3))
-            msg = m.group(5)
+            pid = m.group(5)
+            msg = m.group(6)
         a = RE_ACCEPT.match(msg)
         if a:
             return {'time': ts, 'status': 1, 'method': a.group(1), 'user': a.group(2),
-                    'ip': a.group(3), 'port': a.group(4)}
+                    'ip': a.group(3), 'port': a.group(4), 'pid': pid}
         f = RE_FAIL.match(msg)
         if f:
             return {'time': ts, 'status': 0, 'method': f.group(1), 'user': f.group(3),
-                    'ip': f.group(4), 'port': f.group(5), 'invalid': bool(f.group(2))}
+                    'ip': f.group(4), 'port': f.group(5), 'invalid': bool(f.group(2)), 'pid': pid}
+        i = RE_INVALID.match(msg)
+        if i:
+            # 用不存在的用户名连接(扫描器常见): 不一定会再产生 Failed 记录
+            return {'time': ts, 'status': 0, 'method': 'invalid_user', 'user': i.group(1),
+                    'ip': i.group(2), 'port': i.group(3), 'invalid': True, 'pid': pid}
         return None
+
+    @staticmethod
+    def __dedupInvalid(records):
+        '''同一个 sshd 进程已有 "Failed ... for invalid user" 时, 不再重复计入 "Invalid user" 记录'''
+        failed = set((r['pid'], r['ip'], r['port']) for r in records if r['status'] == 0 and r['method'] != 'invalid_user')
+        res = []
+        for r in records:
+            if r['method'] == 'invalid_user' and (r['pid'], r['ip'], r['port']) in failed:
+                continue
+            res.append(r)
+        return res
 
     def __fixYear(self, records):
         # 传统 syslog 格式没有年份: 若时间晚于现在, 视为去年
@@ -549,7 +568,7 @@ class SshManage(object):
         try:
             with opener(path, 'rt', encoding='utf-8', errors='ignore') as f:
                 for line in f:
-                    if 'sshd' not in line or ('Accepted ' not in line and 'Failed ' not in line):
+                    if 'sshd' not in line or ('Accepted ' not in line and 'Failed ' not in line and 'Invalid user ' not in line):
                         continue
                     r = self.__parseLine(line.rstrip('\n'), year_now)
                     if r:
@@ -557,6 +576,7 @@ class SshManage(object):
         except (IOError, OSError, EOFError):
             return []
         self.__fixYear(records)
+        records = self.__dedupInvalid(records)
         self.__log_cache[path] = (key, records)
         return records
 
@@ -570,13 +590,13 @@ class SshManage(object):
         year_now = datetime.datetime.now().year
         records = []
         for line in out.splitlines():
-            if 'Accepted ' not in line and 'Failed ' not in line:
+            if 'Accepted ' not in line and 'Failed ' not in line and 'Invalid user ' not in line:
                 continue
             # short-iso: 2026-11-27T09:14:03+0000 host sshd[123]: msg
             r = self.__parseLine(line, year_now)
             if r:
                 records.append(r)
-        return records
+        return self.__dedupInvalid(records)
 
     def logSources(self):
         files = []
