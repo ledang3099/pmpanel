@@ -2119,7 +2119,7 @@ function deploySSL(type,id,siteName){
 }
 
 function renewSSL(type,id,siteName){
-	showSpeedWindow('正在续签...', 'site.get_let_logs', function(layers,index){
+	showSpeedWindow('正在续签...', type === 'lets' ? 'site.get_let_logs' : 'site.get_acme_logs', function(layers,index){
 		$.post('/site/renew_ssl','site_name='+siteName+'&ssl_type='+type,function(rdata){
 			showMsg(rdata.msg, function(){
 				if (rdata.status){
@@ -2343,8 +2343,8 @@ function opSSLAcme(type, id, siteName, callback){
   			</div>\
   			<div class="check_message line">\
   				<div style="margin-left:100px; margin-top:8px;">\
-  					<input type="checkbox" name="checkDomain" id="checkDomain" checked="">\
-  					<label class="mr20" for="checkDomain" style="font-weight:normal">提前校验域名(提前发现问题,减少失败率)</label>\
+					<input type="checkbox" name="checkDomain" id="checkDomain">\
+					<label class="mr20" for="checkDomain" style="font-weight:normal">强制重新签发</label>\
   				</div>\
   			</div>\
   		</div>\
@@ -2503,8 +2503,8 @@ function opSSLLet(type, id, siteName, callback){
   			</div>\
   			<div class="check_message line">\
   				<div style="margin-left:100px">\
-  					<input type="checkbox" name="checkDomain" id="checkDomain" checked="">\
-  					<label class="mr20" for="checkDomain" style="font-weight:normal">提前校验域名(提前发现问题,减少失败率)</label>\
+					<input type="checkbox" name="checkDomain" id="checkDomain">\
+					<label class="mr20" for="checkDomain" style="font-weight:normal">强制重新签发</label>\
   				</div>\
   			</div>\
   		</div>\
@@ -2690,8 +2690,12 @@ function newSSL(siteName, id, domains){
 		$.post('/site/create_let',pdata,function(rdata){
 			showMsg(rdata.msg, function(){
 				layer.close(index);
-				if(rdata.status){	
-					$(".tab-nav span:first-child").click();
+				if(rdata.status){
+					if (rdata.msg === '手动解析') {
+						newAcmeHandApplyNotice(siteName, id, domains, rdata.data, 'let');
+					} else {
+						$(".tab-nav span:first-child").click();
+					}
 				}
 			},{icon:rdata.status?1:2}, 3000);
 		},'json');
@@ -2699,7 +2703,7 @@ function newSSL(siteName, id, domains){
 }
 
 // 手动申请dns提示
-function newAcmeHandApplyNotice(siteName, id, domains, data){
+function newAcmeHandApplyNotice(siteName, id, domains, data, lets){
 	// console.log(siteName, id, domains, data);
 	layer.open({
 		type: 1,
@@ -2749,7 +2753,7 @@ function newAcmeHandApplyNotice(siteName, id, domains, data){
 		},
 		yes:function(layero,index){
 			layer.close(layero);
-			showSpeedWindow('正在由ACME申请手动SSL...', 'site.get_acme_logs', function(layers,index){
+			showSpeedWindow('正在由ACME申请手动SSL...', lets ? 'site.get_let_logs' : 'site.get_acme_logs', function(layers,index){
 				var pdata = {};
 				pdata['siteName'] = siteName;
 				pdata['domains'] = domains;
@@ -2775,7 +2779,7 @@ function newAcmeHandApplyNotice(siteName, id, domains, data){
 				pdata['dns_alias'] = $("input[name='dns_alias']").val();
 				
 				pdata['renew'] = 'true';
-				$.post('/site/create_acme',pdata,function(rdata){
+				$.post(lets ? '/site/create_let' : '/site/create_acme',pdata,function(rdata){
 					showMsg(rdata.msg, function(){
 						if (rdata.status){
 							layer.close(index);

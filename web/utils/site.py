@@ -549,7 +549,7 @@ class sites(object):
         return mw.returnData(True, '证书已保存!')
 
     # ssl相关方法 start
-    def setSslConf(self, site_name):
+    def setSslConf(self, site_name, *, reload=True):
         file = self.getHostConf(site_name)
         conf = mw.readFile(file)
         if not conf:
@@ -580,7 +580,7 @@ class sites(object):
     ssl_session_timeout 10m;
     %s
     error_page 497  https://$host$request_uri;""" % (certPath, keyPath, http3Header)
-        if(conf.find('ssl_certificate') != -1):
+        if re.search(r'^\s*ssl_certificate\s+', conf, re.M):
             return mw.returnData(True, 'SSL开启成功!')
 
         conf = conf.replace('#error_page 404/404.html;', sslStr)
@@ -609,15 +609,17 @@ class sites(object):
         mw.backFile(file)
         mw.writeFile(file, conf)
         isError = mw.checkWebConfig()
-        if not isError:
+        if isError is not True:
+            from html import escape
             mw.restoreFile(file)
-            return mw.returnData(False, '证书错误: <br><a style="color:red;">' + isError.replace("\n", '<br>') + '</a>')
+            return mw.returnData(False, '证书配置检查失败。' + escape(str(isError or '')))
     
         self.saveCert(site_name, keyPath, certPath)
         msg = mw.getInfo('网站[{1}]开启SSL成功!', (site_name,))
         mw.writeLog('网站管理', msg)
 
-        mw.restartWeb()
+        if reload:
+            mw.restartWeb()
         return mw.returnData(True, 'SSL开启成功!')
 
     # 设置网站备注
@@ -1912,7 +1914,7 @@ location ^~ {from} {\n\
         domains = thisdb.getDomainBySiteId(site_info['id'])
 
         path = self.sslDir + '/' + site_name
-        if ssl_type == 'lets':
+        if ssl_type == 'lets' and (mw.readFile(path + '/README') or '').strip() != 'acme-let':
             csr_path = self.sslLetsDir + '/' + site_name + '/fullchain.pem' # Let生成证书路径
             key_path = self.sslLetsDir + '/' + site_name + '/privkey.pem'   # Let密钥文件路径
         elif ssl_type == 'acme':
@@ -1954,8 +1956,10 @@ location ^~ {from} {\n\
             vpath = self.sslDir + '/' + site_name
             if not os.path.exists(vpath):
                 os.system('mkdir -p ' + _q(vpath))
-            mw.writeFile(vpath + '/privkey.pem', mw.readFile(keyPath))
-            mw.writeFile(vpath + '/fullchain.pem', mw.readFile(certPath))
+            for name, source in (('privkey.pem', keyPath), ('fullchain.pem', certPath)):
+                target = vpath + '/' + name
+                if os.path.realpath(source) != os.path.realpath(target):
+                    mw.writeFile(target, mw.readFile(source))
             mw.writeFile(vpath + '/info.json', json.dumps(certInfo))
             return mw.returnData(True, '证书保存成功!')
         except Exception as e:
@@ -2172,18 +2176,8 @@ location ^~ {from} {\n\
     def acmeLogFile(self):
         return mw.getPanelDir() + '/logs/acme.log'
 
-    def writeAcmeLog(self,msg):
-        log_file = self.acmeLogFile()
-        mw.writeFile(log_file, msg+"\n", 'w+')
-        return True
-
     def letLogFile(self):
         return mw.getPanelDir() + '/logs/letsencrypt.log'
-
-    def writeLetLog(self,msg):
-        log_file = self.letLogFile()
-        mw.writeFile(log_file, msg+"\n", "wb+")
-        return True
 
     def closeSslConf(self, site_name):
         file = self.getHostConf(site_name)
@@ -2248,6 +2242,8 @@ location ^~ {from} {\n\
         if content.find(key_text) == -1:
             status = False
 
+        if ssl_type == 'lets' and (mw.readFile(path + '/README') or '').strip() == 'acme-let':
+            ssl_type = 'now'
         if ssl_type == 'now':
             if status:
                 return mw.returnData(False, '使用中,先关闭再删除')
@@ -2275,426 +2271,237 @@ location ^~ {from} {\n\
         mw.restartWeb()
         return mw.returnData(True, '删除成功')
 
-    def createAcmeFile(self, site_name, apply_ca, domains, email, force, renew):
-        site_conf = self.getHostConf(site_name)
-        if not os.path.exists(site_conf):
-            return mw.returnData(False, '配置异常!')
-
-        # 关闭反向代理
-        self.closeProxyAll(site_name)
-        # 关闭重定向
-        self.closeRedirectAll(site_name)
-
-        site_info = thisdb.getSitesByName(site_name)
-        path = self.getSitePath(site_name)
-        if path == '':
-            return mw.returnData(False, '【'+site_name+'】配置文件,异常!')
-
-        src_path = site_info['path']
-        acme_dir = mw.getAcmeDir()
-
-        if force == 'true':
-            force_bool = True
-
-        if renew == 'true':
-            cmd = acme_dir + "/acme.sh --renew --yes-I-know-dns-manual-mode-enough-go-ahead-please"
-        else:
-            cmd = acme_dir + "/acme.sh --issue --force"
-
-        # 确定主域名顺序
-        t = []
-        if site_name in domains:
-            t.append(site_name)
-        for dd in domains:
-            if dd == site_name:
-                continue
-            t.append(dd)
-        domains = t
-
-        domain_nums = 0
-        for d in domains:
-            if mw.checkIp(d):
-                continue
-            if d.find('*.') != -1:
-                return mw.returnData(False, '泛域名不能使用【文件验证】的方式申请证书!')
-            cmd += ' -w ' + path
-            cmd += ' -d ' + d
-            domain_nums += 1
-        if domain_nums == 0:
-            return mw.returnData(False, '请选择域名(不包括IP地址与泛域名)!')
-
-        self.writeAcmeLog('开始ACME申请...')
-        log_file = self.acmeLogFile()
-
-        if apply_ca == "let": 
-            cmd = cmd + " --server letsencrypt "
-        elif apply_ca == "zerossl":
-            cmd = cmd + " --server zerossl "
-        elif apply_ca == "buypass":
-            cmd = cmd + " --server buypass "
-
-        cmd = 'export ACCOUNT_EMAIL=' + email + ' && ' + cmd + ' >> ' + log_file
-        # print(cmd)
-        result = mw.execShell(cmd)
-
-        # 开启代理
-        self.openProxyByOpen(site_name)
-        # 开启重定向
-        self.openRedirectByOpen(site_name)
-
-        src_path = mw.getAcmeDomainDir(domains[0])
-        src_cert = src_path + '/fullchain.cer'
-        src_key = src_path + '/' + domains[0] + '.key'
-        src_cert.replace("\\*", "*")
-
-        msg = '签发失败,您尝试申请证书的失败次数已达上限!<p>1、检查域名是否绑定到对应站点</p>\
-            <p>2、检查域名是否正确解析到本服务器,或解析还未完全生效</p>\
-            <p>3、如果您的站点设置了反向代理,或使用了CDN,请先将其关闭</p>\
-            <p>4、如果您的站点设置了301重定向,请先将其关闭</p>\
-            <p>5、如果以上检查都确认没有问题，请尝试更换DNS服务商</p>'
-        if not os.path.exists(src_cert):
-            data = {}
-            data['err'] = result
-            data['out'] = result[0]
-            data['msg'] = msg
-            data['result'] = {}
-            if result[1].find('new-authz error:') != -1:
-                data['result'] = json.loads(re.search("{.+}", result[1]).group())
-                if data['result']['status'] == 429:
-                    data['msg'] = msg
-            data['status'] = False
-            return data
-
-        dst_path = self.sslDir + '/' + site_name
-        dst_cert = dst_path + "/fullchain.pem"  # 生成证书路径
-        dst_key = dst_path + "/privkey.pem"  # 密钥文件路径
-
-        if not os.path.exists(dst_path):
-            mw.execShell("mkdir -p " + _q(dst_path))
-
-        mw.buildSoftLink(src_cert, dst_cert, True)
-        mw.buildSoftLink(src_key, dst_key, True)
-        mw.writeFile(dst_path + '/README', 'acme\n')
-
-        # 写入配置文件
-        result = self.setSslConf(site_name)
-        if not result['status']:
-            return result
-        result['csr'] = mw.readFile(src_cert)
-        result['key'] = mw.readFile(src_key)
-
-        mw.restartWeb()
-        return mw.returnData(True, '证书已更新!', result)
-
-    def getDnsapiExportVar(self, data):
-        def_var = ''
-        for k in data:
-            def_var += 'export '+k+'="'+data[k]+'"\n'
-        return def_var
-
-    # def getDomainRootName(self, domain):
-    #     s = domain.split('.',1)
-    #     return s[1]
-
     def getDomainRootName(self, domain):
         import tldextract
-        extracted = tldextract.extract(domain)
-        # 组合注册域名和顶级域名
-        return f"{extracted.domain}.{extracted.suffix}"
+        parsed = tldextract.extract(domain)
+        return f'{parsed.domain}.{parsed.suffix}' if parsed.suffix else ''
 
-    def getDomainRootName_Old(self, domain):
-        s = domain.split('.')
-        count = len(s)
-        last_index = count - 1
-        top_domain =  s[last_index-1]+'.'+s[last_index]
-        return top_domain
+    def acmeSite(self, site_name):
+        if not self.isValidSiteName(site_name):
+            raise ValueError('网站名称无效。')
+        site = thisdb.getSitesByName(site_name)
+        if not site:
+            raise ValueError('网站不存在。')
+        return site
 
-    # 查找手动验证,需要改动域名dns的配置
-    # nslookup -q=txt _acme-challenge.xx.com
-    def findAcmeHandDnsNotice(self, top_domain):
-        log_file = self.acmeLogFile()
-        info = mw.readFile(log_file)
-        txt_rep = r"TXT value: \'(.*)\'"
-        txt_value = re.finditer(txt_rep, info)
+    def acmeDomains(self, site_name, domains):
+        site = self.acmeSite(site_name)
+        try:
+            selection = json.loads(domains)
+        except (ValueError, TypeError):
+            raise ValueError('请选择有效的站点域名。') from None
+        if not isinstance(selection, list) or not selection:
+            raise ValueError('请选择域名。')
 
-        rdata = []
-        for text in txt_value:
-            t = {}
-            t['domain'] = '_acme-challenge.'+top_domain
-            t['val'] = text.groups()[0]
-            t['type'] = 'TXT'
-            t['must'] = True
-            rdata.append(t)
-        return rdata
+        def normalize(name):
+            if not isinstance(name, str):
+                raise ValueError('域名格式无效。')
+            return name.rstrip('.').encode('idna').decode('ascii').lower()
 
-    # acme手动申请方式
-    # https://github.com/acmesh-official/acme.sh/wiki/dns-manual-mode
-    def createAcmeDnsTypeNone(self, site_name, domains, email, dnspai, wildcard_domain, force, renew, dns_alias):
-        # print(site_name, domains, email, dnspai, wildcard_domain, force, renew)
-        acme_dir = mw.getAcmeDir()
-        log_file = self.acmeLogFile()
+        allowed = {normalize(row['name']) for row in thisdb.getDomainBySiteId(site['id'])}
+        primary = normalize(site_name)
+        selected = list(dict.fromkeys(normalize(name) for name in selection))
+        if any(not self.isValidSiteName(name) or name not in allowed or mw.checkIp(name)
+               for name in selected):
+            raise ValueError('只能申请已绑定到此站点的域名。')
+        return sorted(selected, key=lambda name: name != primary)
 
-        for d in domains:
-            top_domain = self.getDomainRootName(d)
-            cmd = '''
-#!/bin/bash
-PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:~/bin:/opt/homebrew/bin:%s
-export PATH
-''' % (acme_dir,)
-            cmd += "acme.sh --register-account -m " + email + " \n"
-            if wildcard_domain == 'true':
-                cmd += 'acme.sh --issue -d '+top_domain+' -d "*.'+top_domain+'"'
-                d = top_domain
-            else:
-                cmd += "acme.sh --issue -d " + d + " "
-            cmd += " --dns --yes-I-know-dns-manual-mode-enough-go-ahead-please"
+    def prepareAcmeChallenge(self, site_name):
+        from pathlib import Path
+        from utils import site_acme
 
-            if dns_alias != '':
-                cmd += ' --domain-alias '+str(dns_alias)
-
-            if renew == 'true':
-                cmd += " --renew"
-            cmd +=  ' > ' + log_file
-            # print(cmd)
-            result = mw.execShell(cmd)
-            # print(result)
-
-            # acme源的ssl证书
-            src_path = mw.getAcmeDomainDir(d)
-            src_cert = src_path + '/fullchain.cer'
-            src_key = src_path + '/' + d + '.key'
-
-            if not os.path.exists(src_cert):
-                info = self.findAcmeHandDnsNotice(top_domain)
-                if len(info) != 0:
-                    return mw.returnData(True, '手动解析', info)
-
-            # acme源建立软链接(目标)
-            dst_path = self.sslDir + '/' + site_name
-            dst_cert = dst_path + "/fullchain.pem"  # 生成证书路径
-            dst_key = dst_path + "/privkey.pem"  # 密钥文件路径
-
-            if not os.path.exists(dst_path):
-                mw.execShell("mkdir -p " + _q(dst_path))
-
-            mw.buildSoftLink(src_cert, dst_cert, True)
-            mw.buildSoftLink(src_key, dst_key, True)
-            mw.writeFile(dst_path + '/README', 'acme\n')
-
-            # 写入配置文件
-            result = self.setSslConf(site_name)
-            if not result['status']:
-                return result
-            result['csr'] = mw.readFile(src_cert)
-            result['key'] = mw.readFile(src_key)
-
-        mw.restartWeb()
-        return mw.returnData(True, '证书已更新!', result)
-
-    def createAcmeDns(self, site_name, apply_ca, domains, email, dnspai, wildcard_domain, force, renew, dns_alias):
-        dnsapi_option = thisdb.getOptionByJson('dnsapi', default={})
-        log_file = self.acmeLogFile()
-        cmd = 'echo "..." > '+ log_file
-        mw.execShell(cmd)
-
-        # 手动方式申请
-        if dnspai == 'none':
-            return self.createAcmeDnsTypeNone(site_name, domains, email, dnspai, wildcard_domain, force, renew, dns_alias)
-
-        if not dnspai in dnsapi_option:
-            return mw.returnData(False, '['+dnspai+']未设置!')
-
-        dnsapi_data = dnsapi_option[dnspai]
-        for k in dnsapi_data:
-            if dnsapi_data[k] == '':
-                return mw.returnData(False, k+'为空!')
-
-        acme_dir = mw.getAcmeDir()
-        
-        for d in domains:
-            cmd = '''
-#!/bin/bash
-PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:~/bin:/opt/homebrew/bin:%s
-export PATH
-''' % (acme_dir,)
-            cmd += "acme.sh --register-account -m "+email+" \n"
-            cmd += self.getDnsapiExportVar(dnsapi_data)
-            if wildcard_domain == 'true':
-                top_domain = self.getDomainRootName(d)
-                cmd += 'acme.sh --issue --dns '+str(dnspai)+' -d '+top_domain+' -d "*.'+top_domain+'"'
-                d = top_domain
-            else:
-                cmd += 'acme.sh --issue --dns '+str(dnspai)+' -d '+d
-
-            if dns_alias != '':
-                cmd += ' --domain-alias '+str(dns_alias)
-
-
-            if apply_ca == "let": 
-                cmd = cmd + " --server letsencrypt "
-            elif apply_ca == "zerossl":
-                cmd = cmd + " --server zerossl "
-            elif apply_ca == "buypass":
-                cmd = cmd + " --server buypass "
-                
-            cmd +=  ' > ' + log_file
-            # print(cmd)
-            result = mw.execShell(cmd)
-            # print(result)
-
-            # acme源的ssl证书
-            src_path = mw.getAcmeDomainDir(d)
-            src_cert = src_path + '/fullchain.cer'
-            src_key = src_path + '/' + d + '.key'
-            
-            msg = '签发失败,您尝试申请证书的失败次数已达上限!\
-                <p>1、检查域名是否正确解析到本服务器,或解析还未完全生效</p>\
-                <p>2、如果以上检查都确认没有问题，请尝试更换DNS服务商</p>'
-            if not os.path.exists(src_cert):
-                data = {}
-                data['err'] = result
-                data['out'] = result[0]
-                data['msg'] = msg
-                data['result'] = {}
-                if result[1].find('new-authz error:') != -1:
-                    data['result'] = json.loads(re.search("{.+}", result[1]).group())
-                    if data['result']['status'] == 429:
-                        data['msg'] = msg
-                data['status'] = False
-                return data
-
-            # acme源建立软链接(目标)
-            dst_path = self.sslDir + '/' + site_name
-            dst_cert = dst_path + "/fullchain.pem"  # 生成证书路径
-            dst_key = dst_path + "/privkey.pem"  # 密钥文件路径
-
-            if not os.path.exists(dst_path):
-                mw.execShell("mkdir -p " + _q(dst_path))
-
-            mw.buildSoftLink(src_cert, dst_cert, True)
-            mw.buildSoftLink(src_key, dst_key, True)
-            mw.writeFile(dst_path + '/README', 'acme\n')
-
-            # 写入配置文件
-            result = self.setSslConf(site_name)
-            if not result['status']:
-                return result
-            result['csr'] = mw.readFile(src_cert)
-            result['key'] = mw.readFile(src_key)
-
-        mw.restartWeb()
-        return mw.returnData(True, '证书已更新!', result)
-
-    def createAcme(self, site_name, domains, force, renew, apply_type, apply_ca, dnspai, email, wildcard_domain, dns_alias):
-        domains = json.loads(domains)
-        if len(domains) < 1:
-            return mw.returnData(False, '请选择域名')
-        if email.strip() != '':
-            thisdb.setOption('ssl_email', email)
-
-        if email.strip() == '':
-            email = mw.getRandomString(10)+"."+mw.getRandomString(3) + '@gmail.com'
-
-        # 检测acme是否安装
-        acme_dir = mw.getAcmeDir()
-        if not os.path.exists(acme_dir):
+        path = Path(self.getHostConf(site_name))
+        challenge = Path(self.setupPath) / 'acme-challenges' / site_name
+        challenge.mkdir(parents=True, exist_ok=True)
+        challenge.parent.chmod(0o755)
+        challenge.chmod(0o755)
+        original = path.read_text()
+        updated = site_acme.challenge_config(original, challenge)
+        if updated != original:
+            path.write_text(updated)
             try:
-                mw.execShell("curl -sS curl https://get.acme.sh | sh")
-            except:
-                pass
-        if not os.path.exists(acme_dir):
-            return mw.returnData(False, '尝试自动安装ACME失败,请通过以下命令尝试手动安装<p>安装命令: curl https://get.acme.sh | sh</p>')
+                site_acme.reload_openresty(mw.getServerDir())
+            except (OSError, RuntimeError):
+                path.write_text(original)
+                raise
+        return str(challenge)
 
-        # 避免频繁执行
-        checkAcmeRun = mw.execShell('ps -ef|grep acme.sh |grep -v grep')
-        if checkAcmeRun[0] != '':
-            return mw.returnData(False, '正在申请或更新SSL中...')
+    def installAcmeCertificate(self, site_name, domain, response_type, ecc):
+        import shutil
+        import tempfile
+        from html import escape
+        from pathlib import Path
+        from utils import site_acme
 
-        if apply_type == 'file':
-            return self.createAcmeFile(site_name, apply_ca, domains, email,force,renew)
-        elif apply_type == 'dns':
-            return self.createAcmeDns(site_name, apply_ca,domains, email, dnspai, wildcard_domain,force, renew, dns_alias)
-        return mw.returnData(False, '异常请求')
+        source = Path(mw.getAcmeDir()) / (domain + ('_ecc' if ecc else ''))
+        cert = source / 'fullchain.cer'
+        key = source / (domain + '.key')
+        if not cert.is_file() or not key.is_file():
+            raise ValueError('ACME 未返回完整的证书和密钥。')
+        vhost = Path(self.getHostConf(site_name))
+        destination = Path(self.sslDir) / site_name
+        destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=destination) as tmp:
+            stage = Path(tmp)
+            files = {'fullchain.pem': cert, 'privkey.pem': key}
+            for name, target in files.items():
+                live = destination / name
+                if os.path.lexists(live):
+                    shutil.copy2(live, stage / ('old-' + name), follow_symlinks=False)
+                (stage / name).symlink_to(target)
+            previous_conf = vhost.read_text()
+            try:
+                for name in files:
+                    (stage / name).replace(destination / name)
+                result = self.setSslConf(site_name, reload=False)
+                if not result['status']:
+                    raise RuntimeError(result['msg'])
+                site_acme.reload_openresty(mw.getServerDir())
+            except (OSError, RuntimeError) as error:
+                for name in files:
+                    previous = stage / ('old-' + name)
+                    live = destination / name
+                    if os.path.lexists(previous):
+                        previous.replace(live)
+                    else:
+                        live.unlink(missing_ok=True)
+                vhost.write_text(previous_conf)
+                raise ValueError('证书部署失败，已保留原配置。' + escape(str(error))) from None
+        (destination / 'README').write_text(response_type + '\n')
+        return mw.returnData(True, '证书已更新!', {'csr': cert.read_text(), 'key': key.read_text()})
+
+    def acmeResult(self, code, site_name, domain, response_type, *, ecc, manual=False,
+                   renew=False, log_file):
+        from html import escape
+        from utils import site_acme
+
+        output = mw.readFile(log_file) or ''
+        if code == 2:
+            if not renew:
+                return self.installAcmeCertificate(site_name, domain, response_type, ecc)
+            return mw.returnData(True, '证书尚未到续订时间。')
+        if code:
+            if manual and not renew:
+                records = site_acme.manual_dns_records(output)
+                if records:
+                    return mw.returnData(True, '手动解析', records)
+            lines = [line for line in output.splitlines() if line.strip()]
+            detail = escape(lines[-1][-300:]) if lines else ''
+            return mw.returnData(False, 'ACME 未完成签发或续订。' + detail)
+        return self.installAcmeCertificate(site_name, domain, response_type, ecc)
+
+    def createAcme(self, site_name, domains, force, renew, apply_type, apply_ca, dnspai,
+                   email, wildcard_domain, dns_alias, response_type='acme'):
+        import subprocess
+        from pathlib import Path
+        from utils import site_acme
+
+        try:
+            selected = self.acmeDomains(site_name, domains)
+            ca = site_acme.ACME_SERVERS.get(apply_ca)
+            if not ca or apply_type not in ('file', 'dns'):
+                raise ValueError('证书机构或验证方式无效。')
+            home = Path(mw.getAcmeDir())
+            if not (home / 'acme.sh').is_file():
+                raise ValueError('找不到 acme.sh，请先安装面板的 ACME 客户端。')
+
+            email = email.strip()
+            if email and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
+                raise ValueError('邮箱格式无效。')
+            if email:
+                thisdb.setOption('ssl_email', email)
+            log_file = self.letLogFile() if response_type == 'acme-let' else self.acmeLogFile()
+            manual = apply_type == 'dns' and dnspai == 'none'
+            if apply_type == 'file' and (wildcard_domain == 'true' or any(d.startswith('*.') for d in selected)):
+                raise ValueError('泛域名必须使用 DNS 验证。')
+            if apply_type == 'dns' and wildcard_domain == 'true':
+                roots = [self.getDomainRootName(name.removeprefix('*.')) for name in selected]
+                selected = list(dict.fromkeys(name for root in roots for name in (root, '*.' + root)))
+                if any(not self.isValidSiteName(name) for name in selected):
+                    raise ValueError('无法确定泛域名的根域名。')
+
+            with site_acme.request_lock(home):
+                mw.writeFile(log_file, '开始 ACME 申请...\n')
+                is_renewal = renew == 'true'
+                args = ['--renew' if is_renewal else '--issue', '--server', ca]
+                for domain in selected[:1] if is_renewal else selected:
+                    args.extend(('-d', domain))
+                if not is_renewal and apply_type == 'file':
+                    args.extend(('--webroot', self.prepareAcmeChallenge(site_name)))
+                dns_env = {}
+                if apply_type == 'dns':
+                    if manual:
+                        if not is_renewal:
+                            args.append('--dns')
+                        args.append('--yes-I-know-dns-manual-mode-enough-go-ahead-please')
+                    else:
+                        entries = {row['name']: row.get('data', {}) for row in self.getDnsapi()['data']}
+                        dns_env = {name: value for name, value in entries.get(dnspai, {}).items()
+                                   if isinstance(value, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) and value}
+                        if not dns_env or not re.fullmatch(r'dns_[a-z0-9_]+', dnspai):
+                            raise ValueError('请先配置所选 DNS 接口。')
+                        if not is_renewal:
+                            args.extend(('--dns', dnspai))
+                    if not is_renewal and dns_alias:
+                        if not self.isValidSiteName(dns_alias) or dns_alias.startswith('*.'):
+                            raise ValueError('DNS 验证别名无效。')
+                        args.extend(('--domain-alias', dns_alias))
+                ecc = not is_renewal or mw.getAcmeDomainDir(selected[0]).endswith('_ecc')
+                if not is_renewal:
+                    args.extend(('--keylength', 'ec-256'))
+                elif ecc:
+                    args.append('--ecc')
+                if force == 'true':
+                    args.append('--force')
+                code = site_acme.run_acme(home, log_file, args, email=email, dns_env=dns_env)
+                result = self.acmeResult(code, site_name, selected[0], response_type,
+                                         ecc=ecc, manual=manual, renew=is_renewal, log_file=log_file)
+                if result['status'] and not manual and not site_acme.ensure_renewal_job(home, log_file):
+                    result['msg'] += ' ACME 自动续订计划未能启用，请检查系统 Cron。'
+                return result
+        except BlockingIOError:
+            return mw.returnData(False, '已有证书申请或续订正在执行。')
+        except subprocess.TimeoutExpired:
+            return mw.returnData(False, 'ACME 请求超时，请查看申请日志。')
+        except (OSError, RuntimeError, ValueError) as error:
+            from html import escape
+            return mw.returnData(False, escape(str(error)))
 
     def createLet(self, site_name, domains, force, renew, apply_type, dnspai, email, wildcard_domain):
-        domains = json.loads(domains)
-        if len(domains) < 1:
-            return mw.returnData(False, '请选择域名')
-        if email.strip() != '':
-            thisdb.setOption('ssl_email', email)
+        return self.createAcme(site_name, domains, force, renew, apply_type, 'let', dnspai,
+                               email, wildcard_domain, '', 'acme-let')
 
+    def renewSsl(self, site_name, ssl_type):
+        import subprocess
+        from pathlib import Path
+        from utils import site_acme
 
-        host_conf_file = self.getHostConf(site_name)
-        if os.path.exists(host_conf_file):
-            siteConf = mw.readFile(host_conf_file)
-            if siteConf.find('301-END') != -1:
-                return mw.returnJson(False, '检测到您的站点做了301重定向设置，请先关闭重定向!')
-
-            # 检测存在反向代理
-            data_path = self.getProxyDataPath(site_name)
-            data_content = mw.readFile(data_path)
-            if data_content != False:
-                try:
-                    data = json.loads(data_content)
-                except:
-                    pass
-                for proxy in data:
-                    proxy_dir = "{}/{}".format(self.proxyPath, site_name)
-                    proxy_dir_file = proxy_dir + '/' + proxy['id'] + '.conf'
-                    if os.path.exists(proxy_dir_file):
-                        return mw.returnJson(False, '检测到您的站点做了反向代理设置，请先关闭反向代理!')
-
-            # fix binddir domain ssl apply question
-            mw.backFile(host_conf_file)
-            auth_to = self.getSitePath(site_name)
-            rep = r"\s*root\s*(.+);"
-            replace_root = "\n\troot " + auth_to + ";"
-            siteConf = re.sub(rep, replace_root, siteConf)
-            mw.writeFile(host_conf_file, siteConf)
-            mw.restartWeb()
-
-        to_args = {
-            'domains': domains,
-            'auth_type': 'http',
-            'auth_to': auth_to,
-        }
-
-        src_letpath = mw.getServerDir() + '/web_conf/letsencrypt/' + site_name
-        src_csrpath = src_letpath + "/fullchain.pem"  # 生成证书路径
-        src_keypath = src_letpath + "/privkey.pem"  # 密钥文件路径
-
-        dst_letpath = self.sslDir + '/' + site_name
-        dst_csrpath = dst_letpath + '/fullchain.pem'
-        dst_keypath = dst_letpath + '/privkey.pem'
-
-        if not os.path.exists(src_letpath):
-            import cert_api
-            data = cert_api.cert_api().applyCertApi(to_args)
-            mw.restoreFile(host_conf_file)
-            if not data['status']:
-                msg = data['msg']
-                if type(data['msg']) != str:
-                    msg = data['msg'][0]
-                    emsg = data['msg'][1]['challenges'][0]['error']
-                    msg = msg + '<p><span>响应状态:</span>' + str(emsg['status']) + '</p><p><span>错误类型:</span>' + emsg[
-                        'type'] + '</p><p><span>错误代码:</span>' + emsg['detail'] + '</p>'
-                return mw.returnData(data['status'], msg, data['msg'])
-
-        mw.execShell('mkdir -p ' + _q(dst_letpath))
-        mw.buildSoftLink(src_csrpath, dst_csrpath, True)
-        mw.buildSoftLink(src_keypath, dst_keypath, True)
-        mw.writeFile(dst_letpath + '/README', 'lets\n')
-
-        # 写入配置文件
-        result = self.setSslConf(site_name)
-        if not result['status']:
-            return result
-
-        result['csr'] = mw.readFile(src_csrpath)
-        result['key'] = mw.readFile(src_keypath)
-
-        mw.restartWeb()
-        return mw.returnData(data['status'], data['msg'], result)
+        try:
+            self.acmeSite(site_name)
+            directory = Path(self.sslDir) / site_name
+            home = Path(mw.getAcmeDir())
+            source = site_acme.managed_sources(home, directory / 'fullchain.pem')
+            if source is None:
+                raise ValueError('此证书没有 ACME 续订记录，请重新申请一次以启用续订。')
+            domain, ecc = source
+            if not self.isValidSiteName(domain):
+                raise ValueError('ACME 续订域名无效。')
+            label = (directory / 'README').read_text().strip() if (directory / 'README').exists() else 'acme'
+            log_file = self.letLogFile() if ssl_type == 'lets' else self.acmeLogFile()
+            with site_acme.request_lock(home):
+                mw.writeFile(log_file, '开始 ACME 续订...\n')
+                args = ['--renew', '-d', domain]
+                if ecc:
+                    args.append('--ecc')
+                code = site_acme.run_acme(home, log_file, args)
+                return self.acmeResult(code, site_name, domain, label, ecc=ecc, renew=True, log_file=log_file)
+        except BlockingIOError:
+            return mw.returnData(False, '已有证书申请或续订正在执行。')
+        except subprocess.TimeoutExpired:
+            return mw.returnData(False, 'ACME 请求超时，请查看续订日志。')
+        except (OSError, RuntimeError, ValueError) as error:
+            from html import escape
+            return mw.returnData(False, escape(str(error)))
 
     def setCertToSite(self, site_name, cert_name):
         try:
