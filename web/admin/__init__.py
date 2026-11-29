@@ -39,6 +39,9 @@ import thisdb
 
 # 必须在 flask 等依赖导入之后执行: 清除 readline 写入的 COLUMNS/LINES, 避免子进程输出被截断
 mw.clearTermSizeEnv()
+# 固定 umask: 面板生成的配置文件(如 phpMyAdmin 的 pma.pass)需要被 www 用户读取,
+# 不能随启动面板时所在 shell 的 umask(077 或 000)变化
+os.umask(0o022)
 
 # 初始化db
 from admin import setup
