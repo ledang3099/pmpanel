@@ -369,5 +369,7 @@ def run():
     startPanelTask()
 
 if __name__ == "__main__":
+    # 插件安装在本进程中执行; 固定 umask, 安装结果不随启动 shell 的 umask(077 或 000)变化
+    os.umask(0o022)
     run()
     

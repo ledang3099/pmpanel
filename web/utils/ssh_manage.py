@@ -101,6 +101,7 @@ class SshManage(object):
     __instance = None
     # 日志解析缓存: {文件: (mtime, size, records)}
     __log_cache = {}
+    __source = ''
 
     @classmethod
     def instance(cls):
@@ -601,7 +602,8 @@ class SshManage(object):
     def logSources(self):
         files = []
         for base in LOG_FILES:
-            if os.path.exists(base):
+            # 空文件不算日志来源: 未安装 rsyslog 的系统镜像里常留有 0 字节的 auth.log
+            if os.path.exists(base) and os.path.getsize(base) > 0:
                 files.append(base)
                 for i in range(1, 8):
                     for cand in ('%s.%d' % (base, i), '%s.%d.gz' % (base, i)):
@@ -612,11 +614,13 @@ class SshManage(object):
     def records(self):
         files = self.logSources()
         res = []
-        if files:
-            for f in files:
-                res.extend(self.__readFile(f))
-        else:
+        for f in files:
+            res.extend(self.__readFile(f))
+        self.__source = ', '.join(files)
+        if not res:
+            # 文件里没有 SSH 记录(如 rsyslog 已停用, auth.log 不再更新)时改读 journald
             res = self.__readJournal()
+            self.__source = 'journald'
         res.sort(key=lambda r: r['time'], reverse=True)
         return res
 
@@ -645,7 +649,7 @@ class SshManage(object):
             'total': total,
             'page': page,
             'limit': limit,
-            'source': ', '.join(self.logSources()) or 'journald',
+            'source': self.__source,
         })
 
     def getStats(self):
@@ -680,7 +684,7 @@ class SshManage(object):
             t['users'] = sorted(t['users'])[:5]
             t['blocked'] = t['ip'] in blocked
         stats['top_fail_ips'] = top
-        stats['source'] = ', '.join(self.logSources()) or 'journald'
+        stats['source'] = self.__source
         return ok('OK', stats)
 
     def blockedIps(self):

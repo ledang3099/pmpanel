@@ -39,6 +39,9 @@ import thisdb
 
 # 必须在 flask 等依赖导入之后执行: 清除 readline 写入的 COLUMNS/LINES, 避免子进程输出被截断
 mw.clearTermSizeEnv()
+# 固定 umask: 面板生成的配置文件(如 phpMyAdmin 的 pma.pass)需要被 www 用户读取,
+# 不能随启动面板时所在 shell 的 umask(077 或 000)变化
+os.umask(0o022)
 
 # 初始化db
 from admin import setup
@@ -197,16 +200,34 @@ def page_unauthorized(error):
     # return render_template_string('404 not found', error_info=error), 404
 
 
+def _staticBuildToken():
+    '''静态文件的最新修改时间。版本号不变的代码更新(如在线更新到 master)后,
+    用它让浏览器重新下载 JS/CSS, 避免继续使用缓存里的旧文件'''
+    latest = 0
+    for sub in ('static/app', 'static/css'):
+        d = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), sub)
+        try:
+            for name in os.listdir(d):
+                latest = max(latest, os.path.getmtime(os.path.join(d, name)))
+        except OSError:
+            pass
+    return str(int(latest))
+
+
+_STATIC_TOKEN = _staticBuildToken()
+
+
 # 设置模板全局变量
 @app.context_processor
 def inject_global_variables():
-    app_ver = config.APP_VERSION
+    app_ver = config.APP_VERSION + '.' + _STATIC_TOKEN
     if mw.isDebugMode():
         app_ver = app_ver + str(time.time())
 
     data = utils_config.getGlobalVar()
     g_config = {
-        'version': app_ver,
+        'version': app_ver,             # 静态资源缓存参数
+        'app_version': config.APP_VERSION,  # 页面上显示的版本号
         'title' : config.APP_NAME,
         'ip' : '127.0.0.1'
     }

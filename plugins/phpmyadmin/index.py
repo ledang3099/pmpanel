@@ -239,6 +239,29 @@ def delPort():
     return True
 
 
+def fixPermissions():
+    '''Nginx 和 PHP-FPM 以 www 用户运行, 需要能读取这些文件; 显式设置权限, 不依赖进程 umask。
+    含密码的文件只对 www 组可读: 目录 root:www 0710, pma.pass/config.inc.php root:www 0640,
+    tmp 目录归 www(phpMyAdmin 写缓存)。'''
+    if mw.isAppleSystem():
+        return
+    import grp
+    try:
+        gid = grp.getgrnam('www').gr_gid
+    except KeyError:
+        return
+    base = getServerDir()
+    pma_root = base + '/' + getCfg().get('path', '')
+    items = [(base, 0o710), (base + '/pma.pass', 0o640), (pma_root + '/config.inc.php', 0o640)]
+    for path, mode in items:
+        if os.path.exists(path) and not os.path.islink(path):
+            os.chown(path, 0, gid)
+            os.chmod(path, mode)
+    tmp = pma_root + '/tmp'
+    if os.path.isdir(tmp) and not os.path.islink(tmp):
+        mw.execShell("chown -R www:www " + tmp)
+
+
 def start():
     initCfg()
     openPort()
@@ -278,6 +301,8 @@ def start():
         centent = mw.readFile(conf_tpl)
         centent = contentReplace(centent)
         mw.writeFile(conf_run, centent)
+
+    fixPermissions()
 
     log_a = accessLog()
     log_e = errorLog()
@@ -413,6 +438,7 @@ def setPmaUsername():
     username = mw.getRandomString(10)
     pass_cmd = cfg['username'] + ':' + mw.hasPwd(cfg['password'])
     mw.writeFile(pma_path, pass_cmd)
+    fixPermissions()
 
     mw.restartWeb()
     return mw.returnJson(True, '修改成功!')
@@ -432,6 +458,7 @@ def setPmaPassword():
     username = mw.getRandomString(10)
     pass_cmd = cfg['username'] + ':' + mw.hasPwd(cfg['password'])
     mw.writeFile(pma_path, pass_cmd)
+    fixPermissions()
 
     mw.restartWeb()
     return mw.returnJson(True, '修改成功!')
