@@ -101,6 +101,23 @@ class SshLogTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['method'], 'password')
 
+    def test_empty_auth_log_falls_back_to_journal(self):
+        # 系统镜像里留下的 0 字节 auth.log(未装 rsyslog)不能挡住 journald
+        empty = Path(self.log).parent / 'empty_auth.log'
+        empty.write_text('')
+        m = ssh_manage.SshManage()
+        saved = ssh_manage.LOG_FILES
+        ssh_manage.LOG_FILES = [str(empty)]
+        self.addCleanup(lambda: setattr(ssh_manage, 'LOG_FILES', saved))
+        row = {'time': '2026-11-29 02:06:21', 'status': 1, 'method': 'publickey', 'user': 'root',
+               'ip': '115.164.33.154', 'port': '6359', 'pid': '1'}
+        m._SshManage__readJournal = lambda: [dict(row)]
+        self.assertEqual(m.logSources(), [])
+        data = m.getLogs()['data']
+        self.assertEqual(data['total'], 1)
+        self.assertEqual(data['source'], 'journald')
+        self.assertEqual(m.getStats()['data']['success_total'], 1)
+
     def test_rejects_bad_settings(self):
         self.assertFalse(self.m.setValues({'Port': '0'})['status'])
         self.assertFalse(self.m.setValues({'Banner': '/etc/shadow'})['status'])
