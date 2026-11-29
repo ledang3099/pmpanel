@@ -559,18 +559,21 @@ class sites(object):
         keyPath = self.sslDir + '/' + site_name + '/privkey.pem'
         certPath = self.sslDir + '/' + site_name + '/fullchain.pem'
 
-        if conf.find('ssl_certificate') == -1:
-            # ssl_ciphers ECDHE-RSA-AES128-GCM-SHA256:HIGH:!aNULL:!MD5:!RC4:!DHE;
-            # add_header Alt-Svc 'h3=":443";ma=86400,h3-29=":443";ma=86400';
-            # add_header Strict-Transport-Security "max-age=63072000" always;
-            http3Header = """
+        if re.search(r'^\s*ssl_certificate\s+', conf, re.M):
+            return mw.returnData(True, 'SSL开启成功!')
+        if '#error_page 404/404.html;' not in conf:
+            return mw.returnData(False, '站点缺少面板 SSL 配置标记。')
+        # ssl_ciphers ECDHE-RSA-AES128-GCM-SHA256:HIGH:!aNULL:!MD5:!RC4:!DHE;
+        # add_header Alt-Svc 'h3=":443";ma=86400,h3-29=":443";ma=86400';
+        # add_header Strict-Transport-Security "max-age=63072000" always;
+        http3Header = """
     add_header Alt-Svc 'h3=":443";ma=86400' always;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
 """
-            if not mw.isSupportHttp3(version):
-                http3Header = '';
+        if not mw.isSupportHttp3(version):
+            http3Header = '';
 
-            sslStr = """#error_page 404/404.html;
+        sslStr = """#error_page 404/404.html;
     ssl_certificate    %s;
     ssl_certificate_key  %s;
     ssl_protocols TLSv1 TLSv1.1 TLSv1.2 TLSv1.3;
@@ -580,15 +583,14 @@ class sites(object):
     ssl_session_timeout 10m;
     %s
     error_page 497  https://$host$request_uri;""" % (certPath, keyPath, http3Header)
-        if re.search(r'^\s*ssl_certificate\s+', conf, re.M):
-            return mw.returnData(True, 'SSL开启成功!')
-
         conf = conf.replace('#error_page 404/404.html;', sslStr)
 
-        rep = r"listen\s+([0-9]+)\s*[default_server|reuseport]*;"
-        tmp = re.findall(rep, conf)
-        if not mw.inArray(tmp, '443'):
-            listen = re.search(rep, conf).group()
+        rep = r'(?m)^\s*listen\s+([0-9]+)(?:\s+(?:default_server|reuseport|ssl|http2))*\s*;'
+        listeners = list(re.finditer(rep, conf))
+        if not listeners:
+            return mw.returnData(False, '站点缺少可用的 HTTP 监听配置。')
+        if not any(listener.group(1) == '443' for listener in listeners):
+            listen = listeners[0].group()
 
             quic_conf = "quic reuseport"
             if mw.isVhostHasReuseport(version):
@@ -2356,6 +2358,12 @@ location ^~ {from} {\n\
                 result = self.setSslConf(site_name, reload=False)
                 if not result['status']:
                     raise RuntimeError(result['msg'])
+                config = vhost.read_text()
+                for directive, name in (('ssl_certificate', 'fullchain.pem'),
+                                        ('ssl_certificate_key', 'privkey.pem')):
+                    expected = re.escape(str(destination / name))
+                    if not re.search(rf'^\s*{directive}\s+["\']?{expected}["\']?\s*;', config, re.M):
+                        raise RuntimeError('站点使用了自定义证书路径，请先检查 SSL 配置。')
                 site_acme.reload_openresty(mw.getServerDir())
             except (OSError, RuntimeError) as error:
                 for name in files:
@@ -2435,9 +2443,10 @@ location ^~ {from} {\n\
                             args.append('--dns')
                         args.append('--yes-I-know-dns-manual-mode-enough-go-ahead-please')
                     else:
-                        entries = {row['name']: row.get('data', {}) for row in self.getDnsapi()['data']}
-                        dns_env = {name: value for name, value in entries.get(dnspai, {}).items()
-                                   if isinstance(value, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) and value}
+                        provider = next((row for row in self.getDnsapi()['data'] if row['name'] == dnspai), {})
+                        configured = provider.get('data', {})
+                        dns_env = {name: configured[name] for name in provider.get('key', '').split(':')
+                                   if isinstance(configured.get(name), str) and configured[name]}
                         if not dns_env or not re.fullmatch(r'dns_[a-z0-9_]+', dnspai):
                             raise ValueError('请先配置所选 DNS 接口。')
                         if not is_renewal:

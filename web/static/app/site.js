@@ -2366,8 +2366,8 @@ function opSSLAcme(type, id, siteName, callback){
   		</div>\
 		<ul class="help-info-text c7" id="lets_help">\
 			<li>申请之前，请确保域名已解析，如未解析会导致审核失败</li>\
-			<li>由ACME免费申请证书，有效期3个月，支持多域名。默认会自动续签</li>\
-			<li>若您的站点使用了CDN或301重定向会导致续签失败</li>\
+			<li>文件验证和 DNS 接口验证可自动续订，手动 DNS 需要重新验证</li>\
+				<li>若使用 CDN，请确保公网可访问 HTTP 验证路径</li>\
 			<li>在未指定SSL默认站点时,未开启SSL的站点使用HTTPS会直接访问到已开启SSL的站点</li></ul>\
 	 	</ul>\
 	</div>';
@@ -2447,12 +2447,13 @@ function opSSLAcme(type, id, siteName, callback){
 				</div>\
 				<div class="ssl-btn pull-left mtb15" style="width:100%">\
 					<button class="btn btn-success btn-sm" onclick="deploySSL(\'acme\','+id+',\''+siteName+'\')">部署</button>\
+					<button class="btn btn-success btn-sm" onclick="renewSSL(\'acme\','+id+',\''+siteName+'\')">续期</button>\
 					<button class="btn btn-success btn-sm" onclick="deleteSSL(\'acme\','+id+',\''+siteName+'\')">删除</button>\
 				</div>\
 			</div>\
 			<ul class="help-info-text c7 pull-left">\
 				<li>已为您自动生成ACME免费证书</li>\
-				<li>由ACME免费申请证书，有效期3个月，支持多域名。默认会自动续签</li>\
+				<li>文件验证和 DNS 接口验证可自动续订，手动 DNS 需要重新验证</li>\
 				<li>如需使用其他SSL,请切换其他证书后粘贴您的KEY以及PEM内容，然后保存即可。</li>\
 			</ul>';
 		$(".tab-con").html(acme);
@@ -2521,8 +2522,8 @@ function opSSLLet(type, id, siteName, callback){
   		</div>\
 	  	<ul class="help-info-text c7" id="lets_help">\
 	  		<li>申请之前，请确保域名已解析，如未解析会导致审核失败</li>\
-	  		<li>Let\'s Encrypt免费证书，有效期3个月，支持多域名。默认会自动续签</li>\
-	  		<li>若您的站点使用了CDN或301重定向会导致续签失败</li>\
+				<li>Let\'s Encrypt 支持多域名，手动 DNS 模式需要手动续订</li>\
+				<li>若使用 CDN，请确保公网可访问 HTTP 验证路径</li>\
 	  		<li>在未指定SSL默认站点时,未开启SSL的站点使用HTTPS会直接访问到已开启SSL的站点</li>\
 	  	</ul>\
   	</div>';
