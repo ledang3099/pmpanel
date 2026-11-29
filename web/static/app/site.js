@@ -2119,7 +2119,7 @@ function deploySSL(type,id,siteName){
 }
 
 function renewSSL(type,id,siteName){
-	showSpeedWindow('正在续签...', 'site.get_let_logs', function(layers,index){
+	showSpeedWindow('正在续签...', type === 'lets' ? 'site.get_let_logs' : 'site.get_acme_logs', function(layers,index){
 		$.post('/site/renew_ssl','site_name='+siteName+'&ssl_type='+type,function(rdata){
 			showMsg(rdata.msg, function(){
 				if (rdata.status){
@@ -2343,8 +2343,8 @@ function opSSLAcme(type, id, siteName, callback){
   			</div>\
   			<div class="check_message line">\
   				<div style="margin-left:100px; margin-top:8px;">\
-  					<input type="checkbox" name="checkDomain" id="checkDomain" checked="">\
-  					<label class="mr20" for="checkDomain" style="font-weight:normal">提前校验域名(提前发现问题,减少失败率)</label>\
+					<input type="checkbox" name="checkDomain" id="checkDomain">\
+					<label class="mr20" for="checkDomain" style="font-weight:normal">强制重新签发</label>\
   				</div>\
   			</div>\
   		</div>\
@@ -2366,8 +2366,8 @@ function opSSLAcme(type, id, siteName, callback){
   		</div>\
 		<ul class="help-info-text c7" id="lets_help">\
 			<li>申请之前，请确保域名已解析，如未解析会导致审核失败</li>\
-			<li>由ACME免费申请证书，有效期3个月，支持多域名。默认会自动续签</li>\
-			<li>若您的站点使用了CDN或301重定向会导致续签失败</li>\
+			<li>文件验证和 DNS 接口验证可自动续订，手动 DNS 需要重新验证</li>\
+				<li>若使用 CDN，请确保公网可访问 HTTP 验证路径</li>\
 			<li>在未指定SSL默认站点时,未开启SSL的站点使用HTTPS会直接访问到已开启SSL的站点</li></ul>\
 	 	</ul>\
 	</div>';
@@ -2447,12 +2447,13 @@ function opSSLAcme(type, id, siteName, callback){
 				</div>\
 				<div class="ssl-btn pull-left mtb15" style="width:100%">\
 					<button class="btn btn-success btn-sm" onclick="deploySSL(\'acme\','+id+',\''+siteName+'\')">部署</button>\
+					<button class="btn btn-success btn-sm" onclick="renewSSL(\'acme\','+id+',\''+siteName+'\')">续期</button>\
 					<button class="btn btn-success btn-sm" onclick="deleteSSL(\'acme\','+id+',\''+siteName+'\')">删除</button>\
 				</div>\
 			</div>\
 			<ul class="help-info-text c7 pull-left">\
 				<li>已为您自动生成ACME免费证书</li>\
-				<li>由ACME免费申请证书，有效期3个月，支持多域名。默认会自动续签</li>\
+				<li>文件验证和 DNS 接口验证可自动续订，手动 DNS 需要重新验证</li>\
 				<li>如需使用其他SSL,请切换其他证书后粘贴您的KEY以及PEM内容，然后保存即可。</li>\
 			</ul>';
 		$(".tab-con").html(acme);
@@ -2503,8 +2504,8 @@ function opSSLLet(type, id, siteName, callback){
   			</div>\
   			<div class="check_message line">\
   				<div style="margin-left:100px">\
-  					<input type="checkbox" name="checkDomain" id="checkDomain" checked="">\
-  					<label class="mr20" for="checkDomain" style="font-weight:normal">提前校验域名(提前发现问题,减少失败率)</label>\
+					<input type="checkbox" name="checkDomain" id="checkDomain">\
+					<label class="mr20" for="checkDomain" style="font-weight:normal">强制重新签发</label>\
   				</div>\
   			</div>\
   		</div>\
@@ -2521,8 +2522,8 @@ function opSSLLet(type, id, siteName, callback){
   		</div>\
 	  	<ul class="help-info-text c7" id="lets_help">\
 	  		<li>申请之前，请确保域名已解析，如未解析会导致审核失败</li>\
-	  		<li>Let\'s Encrypt免费证书，有效期3个月，支持多域名。默认会自动续签</li>\
-	  		<li>若您的站点使用了CDN或301重定向会导致续签失败</li>\
+				<li>Let\'s Encrypt 支持多域名，手动 DNS 模式需要手动续订</li>\
+				<li>若使用 CDN，请确保公网可访问 HTTP 验证路径</li>\
 	  		<li>在未指定SSL默认站点时,未开启SSL的站点使用HTTPS会直接访问到已开启SSL的站点</li>\
 	  	</ul>\
   	</div>';
@@ -2690,8 +2691,12 @@ function newSSL(siteName, id, domains){
 		$.post('/site/create_let',pdata,function(rdata){
 			showMsg(rdata.msg, function(){
 				layer.close(index);
-				if(rdata.status){	
-					$(".tab-nav span:first-child").click();
+				if(rdata.status){
+					if (rdata.msg === '手动解析') {
+						newAcmeHandApplyNotice(siteName, id, domains, rdata.data, 'let');
+					} else {
+						$(".tab-nav span:first-child").click();
+					}
 				}
 			},{icon:rdata.status?1:2}, 3000);
 		},'json');
@@ -2699,7 +2704,7 @@ function newSSL(siteName, id, domains){
 }
 
 // 手动申请dns提示
-function newAcmeHandApplyNotice(siteName, id, domains, data){
+function newAcmeHandApplyNotice(siteName, id, domains, data, lets){
 	// console.log(siteName, id, domains, data);
 	layer.open({
 		type: 1,
@@ -2749,7 +2754,7 @@ function newAcmeHandApplyNotice(siteName, id, domains, data){
 		},
 		yes:function(layero,index){
 			layer.close(layero);
-			showSpeedWindow('正在由ACME申请手动SSL...', 'site.get_acme_logs', function(layers,index){
+			showSpeedWindow('正在由ACME申请手动SSL...', lets ? 'site.get_let_logs' : 'site.get_acme_logs', function(layers,index){
 				var pdata = {};
 				pdata['siteName'] = siteName;
 				pdata['domains'] = domains;
@@ -2775,7 +2780,7 @@ function newAcmeHandApplyNotice(siteName, id, domains, data){
 				pdata['dns_alias'] = $("input[name='dns_alias']").val();
 				
 				pdata['renew'] = 'true';
-				$.post('/site/create_acme',pdata,function(rdata){
+				$.post(lets ? '/site/create_let' : '/site/create_acme',pdata,function(rdata){
 					showMsg(rdata.msg, function(){
 						if (rdata.status){
 							layer.close(index);

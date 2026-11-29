@@ -15,6 +15,7 @@ import os
 import json
 import time
 import threading
+import subprocess
 import psutil
 
 
@@ -284,23 +285,27 @@ def checkPHPVersion(version):
 # -------------------------------------- PHP监控 end --------------------------------------------- #
 
 
-# --------------------------------------OpenResty Auto Restart Start --------------------------------------------- #
-# 解决acme.sh续签后,未起效。
-def openrestyAutoRestart():
-    try:
-        while True:
-            # 检查是否安装
-            odir = mw.getServerDir() + '/openresty'
-            if not os.path.exists(odir):
-                time.sleep(86400)
-                continue
-            mw.opWeb('reload')
-            time.sleep(86400)
-    except Exception as e:
-        mw.writeLog('OpenResty检测', '自动修复异常:'+str(e))
-        time.sleep(86400)
+def reloadRenewedCertificates():
+    from utils import site_acme
 
-# --------------------------------------OpenResty Auto Restart End   --------------------------------------------- #
+    server = mw.getServerDir()
+    home = mw.getAcmeDir()
+    loaded = {}
+    last_error = ''
+    while True:
+        try:
+            current = site_acme.certificate_state(server, home)
+            if any(loaded.get(path) != digest for path, digest in current.items()):
+                site_acme.reload_openresty(server)
+            loaded = current
+            last_error = ''
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+            message = str(error)
+            if message != last_error:
+                mw.writeLog('SSL证书', '续订证书重载失败: ' + message)
+                last_error = message
+        time.sleep(30)
+
 
 # ------------------------------------  OpenResty Restart At Once Start ------------------------------------------ #
 
@@ -350,10 +355,8 @@ def run():
     oraos = setDaemon(oraos)
     oraos.start()
 
-    # OpenResty Auto Restart Start
-    oar = threading.Thread(target=openrestyAutoRestart)
-    oar = setDaemon(oar)
-    oar.start()
+    certificates = threading.Thread(target=reloadRenewedCertificates)
+    setDaemon(certificates).start()
 
     # Panel Plugin Status Check
     pps = threading.Thread(target=panelPluginStatusCheck)

@@ -65,6 +65,25 @@ def get_cert_list():
     return MwSites.instance().getCertList()
 
 
+@blueprint.route('/renew_ssl', endpoint='renew_ssl', methods=['POST'])
+@panel_login_required
+def renew_ssl():
+    return MwSites.instance().renewSsl(request.form.get('site_name', ''),
+                                      request.form.get('ssl_type', ''))
+
+
+@blueprint.route('/deploy_ssl', endpoint='deploy_ssl', methods=['POST'])
+@panel_login_required
+def deploy_ssl():
+    site_name = request.form.get('site_name', '')
+    try:
+        site = MwSites.instance()
+        site.acmeSite(site_name)
+    except ValueError as error:
+        return mw.returnData(False, str(error))
+    return site.setCertToSite(site_name, '')
+
+
 # 获取DNSAPI
 @blueprint.route('/get_dnsapi', endpoint='get_dnsapi', methods=['GET','POST'])
 @panel_login_required
