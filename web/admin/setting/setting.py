@@ -307,6 +307,9 @@ def set_trusted_proxy():
         return mw.returnData(False, err)
     if not proxies:
         proxies = list(panel_auth_ip.DEFAULT_PROXIES)
+    err = panel_auth_ip.checkProxies(proxies)
+    if err:
+        return mw.returnData(False, err)
     # 防止新设置让当前访问者被授权 IP 挡在外面
     allowed_raw = thisdb.getOption(panel_auth_ip.OPTION, default='') or ''
     allowed = panel_auth_ip.networks([x for x in allowed_raw.split(',') if x])

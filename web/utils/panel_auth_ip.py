@@ -108,6 +108,15 @@ DEFAULT_PROXIES = ['127.0.0.1', '::1']
 _PROXY_CACHE = {'at': 0.0, 'raw': None, 'nets': []}
 
 
+def checkProxies(items):
+    '''可信代理范围过大(如 0.0.0.0/0)时任何人都能伪造 X-Forwarded-For, 拒绝保存。
+    返回错误信息, 合法时返回 None'''
+    for net in networks(items):
+        if net.prefixlen < (8 if net.version == 4 else 32):
+            return '可信代理范围过大: %s。请只填写反向代理服务器的地址或较小的内网网段' % net
+    return None
+
+
 def proxyConfig(raw):
     '''配置以 JSON 保存: {"open": bool, "proxies": [...]}; 返回 (open, proxies)'''
     import json
