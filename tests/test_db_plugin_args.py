@@ -96,5 +96,29 @@ class SupervisorArgsTests(unittest.TestCase):
         self.assertIsNotNone(check(dict(good, user='no-such-user-pmtest')))
 
 
+class PhpPluginArgsTests(unittest.TestCase):
+    '''PHP 插件: sys.argv 为 [index.py, func, 版本, 参数...]'''
+
+    def setUp(self):
+        self.ns = load_function('php', 'getArgs')
+
+    def run_args(self, argv):
+        saved = sys.argv
+        sys.argv = ['index.py', 'install_lib', '85'] + argv
+        try:
+            return self.ns['getArgs']()
+        finally:
+            sys.argv = saved
+
+    def test_frontend_install_lib_payload(self):
+        # 前端 installPHPLib 提交 name/version/type 三个字段
+        args = self.run_args(['{name:pcntl,version:85,type:1}'])
+        self.assertEqual(args, {'name': 'pcntl', 'version': '85', 'type': '1'})
+
+    def test_single_field_still_works(self):
+        self.assertEqual(self.run_args(['{max:60}']), {'max': '60'})
+        self.assertEqual(self.run_args(['{}']), {})
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -46,21 +46,32 @@ def getInitDFile(version):
 
 
 def getArgs():
+    '''解析插件参数(sys.argv[3:], 前面是函数名和 PHP 版本)。
+    前端传 JSON, 面板按 shell 规则拆分后变成 "{k1:v1,k2:v2}"(引号丢失、遇空格拆成多段);
+    不带 "字段名:" 前缀的片段属于上一个字段的值(值本身可能含逗号或空格)。'''
     args = sys.argv[3:]
     tmp = {}
-    args_len = len(args)
-
-    if args_len == 1:
-        t = args[0].strip('{').strip('}')
-        if t.strip() == '':
-            tmp = []
-        else:
-            t = t.split(':', 1)
-            tmp[t[0]] = t[1]
-    elif args_len > 1:
-        for i in range(len(args)):
-            t = args[i].split(':')
-            tmp[t[0]] = t[1]
+    key_re = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*):(.*)$', re.S)
+    if len(args) > 1 and all(key_re.match(a) for a in args):
+        for a in args:
+            m = key_re.match(a)
+            tmp[m.group(1)] = m.group(2)
+        return tmp
+    body = ' '.join(args).strip()
+    if body.startswith('{'):
+        body = body[1:]
+    if body.endswith('}'):
+        body = body[:-1]
+    if body.strip() == '':
+        return tmp
+    key = None
+    for part in body.split(','):
+        m = key_re.match(part)
+        if m:
+            key = m.group(1)
+            tmp[key] = m.group(2)
+        elif key is not None:
+            tmp[key] += ',' + part
     return tmp
 
 
@@ -977,6 +988,9 @@ def installLib(version):
         return data[1]
 
     name = args['name']
+    # 扩展名会拼进 shell 命令, 只允许安全字符
+    if not re.match(r'^[A-Za-z0-9_\-]{1,40}$', name) or not re.match(r'^[0-9]{2}$', str(version)):
+        return mw.returnJson(False, '扩展名称或 PHP 版本不正确!')
     cmd = "cd " + getPluginDir() + "/versions && /bin/bash  common.sh " + version + ' install ' + name
     install_name = '安装[' + name + '-' + version + ']'
     import thisdb
@@ -993,6 +1007,8 @@ def uninstallLib(version):
         return data[1]
 
     name = args['name']
+    if not re.match(r'^[A-Za-z0-9_\-]{1,40}$', name) or not re.match(r'^[0-9]{2}$', str(version)):
+        return mw.returnJson(False, '扩展名称或 PHP 版本不正确!')
     execstr = "cd " + getPluginDir() + "/versions && /bin/bash  common.sh " + version + ' uninstall ' + name
 
     data = mw.execShell(execstr)
