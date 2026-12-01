@@ -40,7 +40,7 @@ fi
 Install_lib()
 {
 	
-	isInstall=`cat $serverPath/php/$version/etc/php.ini|grep "${LIBNAME}.so"`
+	isInstall=`cat $serverPath/php/$version/etc/php.ini|grep -E "^[[:space:]]*(zend_)?extension[[:space:]]*=[[:space:]]*([^[:space:]]*/)?${LIBNAME}\.so"`
 	if [ "${isInstall}" != "" ];then
 		echo "php-$version 已安装${LIBNAME},请选择其它版本!"
 		return
@@ -109,7 +109,7 @@ Uninstall_lib()
 	fi
 	
 	echo $serverPath/php/$version/etc/php.ini
-	sed -i $BAK "/${LIBNAME}.so/d" $serverPath/php/$version/etc/php.ini
+	sed -i $BAK "/[=\/]${LIBNAME}\.so[[:space:]]*$/d" $serverPath/php/$version/etc/php.ini
 	sed -i $BAK "/${LIBNAME}.use_namespace/d" $serverPath/php/$version/etc/php.ini
 	sed -i $BAK "/\[${LIBNAME}\]/d"  $serverPath/php/$version/etc/php.ini
 		
