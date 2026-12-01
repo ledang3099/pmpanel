@@ -136,6 +136,13 @@
 				</p>
 
 				<p class="mtb15">
+					<span class="set-tit text-right" title="授权IP">授权IP</span>
+					<input id="auth_ip_summary" class="inputtxt bt-input-text disable" type="text" value="未设置(不限制)" disabled>
+					<button type="button" class="btn btn-success btn-sm ml5" onclick="setAuthIp()">设置</button>
+					<span class="set-info c7">设置后只有列表中的 IP 可以访问面板; 误设置时在服务器终端执行 pm 30 解除</span>
+				</p>
+
+				<p class="mtb15">
 					<span class="set-tit text-right" title="未认证响应状态">未认证响应状态</span>
 					<input name="status_code" class="inputtxt bt-input-text disable" type="text" value="{{data['unauthorized_status']['text']}}" disabled>
 					<button type="button" class="btn btn-success btn-sm ml5" data-code="{{data['unauthorized_status']['code']}}" onclick="setStatusCode(this)">设置</button>

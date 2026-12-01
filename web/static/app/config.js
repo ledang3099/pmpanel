@@ -1631,3 +1631,48 @@ function appPage(){
 		}
 	});
 }
+
+
+// ================================ 授权 IP ================================
+// 设置后只有列表中的 IP/网段可以访问面板; 本机(127.0.0.1、::1)始终可访问
+
+function authIpSummary(list) {
+    $('#auth_ip_summary').val(list && list.length ? '已设置 ' + list.length + ' 项' : '未设置(不限制)');
+}
+
+function loadAuthIp(callback) {
+    pmPost('/setting/get_auth_ip', {}, function (r) {
+        if (!r.status) return;
+        authIpSummary(r.data.list);
+        if (callback) callback(r.data);
+    }, { silent: true });
+}
+
+function setAuthIp() {
+    loadAuthIp(function (d) {
+        var html = '<div class="bt-form pd20">' +
+            '<div class="pm-alert info" style="margin-bottom:10px">每行一个 IP 或网段, 如 1.2.3.4、10.0.0.0/24。留空表示不限制。<br>' +
+            '当前访问 IP: <b>' + pmEsc(d.client_ip) + '</b> <a href="javascript:;" class="btlink" id="authIpAddMe">加入列表</a></div>' +
+            '<textarea id="authIpText" class="bt-input-text" style="width:100%;height:180px;font-family:monospace">' +
+            pmEsc((d.list || []).join('\n')) + '</textarea>' +
+            '<p class="c7" style="margin-top:8px">误把自己挡在外面时, 在服务器终端执行 <b>pm 30</b> 解除限制。</p></div>';
+        layer.open({
+            type: 1, title: '授权IP', area: '460px', closeBtn: 1, btn: ['保存', '取消'], content: html,
+            success: function () {
+                $('#authIpAddMe').on('click', function () {
+                    var ta = $('#authIpText'), v = $.trim(ta.val());
+                    var lines = v ? v.split(/\s+/) : [];
+                    if (lines.indexOf(d.client_ip) < 0) lines.push(d.client_ip);
+                    ta.val(lines.join('\n'));
+                });
+            },
+            yes: function (idx) {
+                pmPost('/setting/set_auth_ip', { ips: $('#authIpText').val() }, function (r) {
+                    pmResult(r, function () { layer.close(idx); loadAuthIp(); });
+                });
+            }
+        });
+    });
+}
+
+$(function () { if ($('#auth_ip_summary').length) loadAuthIp(); });
