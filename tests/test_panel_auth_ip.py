@@ -27,6 +27,11 @@ class PanelAuthIpTests(unittest.TestCase):
         items, err = auth_ip.parse('\n'.join('10.0.%d.%d' % (i // 250, i % 250) for i in range(101)))
         self.assertIsNone(items)
 
+    def test_rejects_overly_broad_trusted_proxies(self):
+        self.assertIsNone(auth_ip.checkProxies(['127.0.0.1', '::1', '10.0.0.0/8', '192.168.1.0/24']))
+        for bad in (['0.0.0.0/0'], ['127.0.0.1', '1.0.0.0/7'], ['::/0'], ['2001:db8::/16']):
+            self.assertIsNotNone(auth_ip.checkProxies(bad), bad)
+
     def test_is_allowed(self):
         nets = auth_ip.networks(['1.2.3.4', '10.0.0.0/24', '2001:db8::/64'])
         self.assertTrue(auth_ip.isAllowed('1.2.3.4', nets))
