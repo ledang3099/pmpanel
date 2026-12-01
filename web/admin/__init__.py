@@ -147,9 +147,25 @@ def checkSameOrigin():
         return Response('Forbidden: cross-site request', 403)
     return None
 
+def panelIpAllowed():
+    '''面板授权 IP(面板设置 -> 安全 -> 授权IP); 未设置时不限制'''
+    import utils.panel_auth_ip as panel_auth_ip
+    try:
+        nets = panel_auth_ip.load(thisdb.getOption)
+    except Exception:
+        return True
+    return panel_auth_ip.isAllowed(mw.getClientIp(), nets)
+
+
 @app.before_request
 def requestCheck():
     request.start_time = time.time()
+
+    # 授权 IP 检查放在最前面; /hook 供 Webhook 插件回调使用, 自带访问密钥校验
+    if request.path != '/hook' and not panelIpAllowed():
+        from html import escape
+        return Response('您的 IP(%s)未被授权访问此面板。如需解除限制, 请在服务器终端执行: pm 30' % escape(mw.getClientIp()),
+                        status=403, mimetype='text/plain')
 
     domain_error = mw.checkDomainPanel()
     if domain_error is not None:
@@ -244,9 +260,32 @@ socketio = SocketIO(logger=False,
     async_mode='threading')
 socketio.init_app(app)
 
+
+def _ipGuardMiddleware(wsgi_app):
+    '''Socket.IO 请求由 engineio 中间件在 Flask 之前处理, before_request 拦不到握手请求;
+    在最外层按授权 IP 拦截 /socket.io/ 请求'''
+    import utils.panel_auth_ip as panel_auth_ip
+
+    def guard(environ, start_response):
+        if environ.get('PATH_INFO', '').startswith('/socket.io'):
+            try:
+                nets = panel_auth_ip.load(thisdb.getOption)
+            except Exception:
+                nets = []
+            if not panel_auth_ip.isAllowed(environ.get('REMOTE_ADDR', ''), nets):
+                start_response('403 FORBIDDEN', [('Content-Type', 'text/plain; charset=utf-8')])
+                return [b'Forbidden']
+        return wsgi_app(environ, start_response)
+    return guard
+
+
+app.wsgi_app = _ipGuardMiddleware(app.wsgi_app)
+
 @socketio.on('connect')
 def check_socket_domain(auth=None):
     if mw.checkDomainPanel() is not None:
+        return False
+    if not panelIpAllowed():
         return False
 
 

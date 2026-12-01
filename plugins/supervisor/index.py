@@ -65,7 +65,52 @@ def getArgs():
             t = args[i].split(':', 1)
             tmp[t[0]] = t[1]
 
+    # 前端把参数整体 base64 编码后传入: 面板按 shell 规则拆分参数, 原始 JSON 中的引号、空格、
+    # 逗号、冒号都会被破坏(启动命令几乎都带空格), 导致只能解析出第一个字段
+    if 'b64' in tmp:
+        import base64
+        import json
+        try:
+            data = json.loads(base64.b64decode(tmp['b64']).decode('utf-8'))
+        except Exception:
+            data = None
+        if not isinstance(data, dict):
+            argsError('参数格式不正确!')
+        tmp = {str(k): '' if v is None else str(v) for k, v in data.items()}
+
+    # name 会拼进配置文件路径和 supervisorctl 命令, 只允许安全字符
+    if 'name' in tmp and (not re.match(r'^[A-Za-z0-9_.\-]{1,80}$', tmp['name']) or '..' in tmp['name']):
+        argsError('进程名称只能包含英文字母、数字、点、下划线和连字符!')
     return tmp
+
+
+def argsError(msg):
+    print(mw.returnJson(False, msg))
+    sys.exit(0)
+
+
+def checkJobFields(args, need_path=True):
+    '''校验守护进程配置字段, 防止换行等字符注入配置文件'''
+    import pwd
+    try:
+        pwd.getpwnam(args.get('user', ''))
+    except KeyError:
+        return '启动用户不存在!'
+    if not re.match(r'^[1-9][0-9]{0,2}$', str(args.get('numprocs', ''))) or int(args['numprocs']) > 100:
+        return '进程数量请输入 1-100 的整数!'
+    if 'priority' in args and not re.match(r'^[0-9]{1,4}$', str(args['priority'])):
+        return '优先级请输入 0-9999 的整数!'
+    if need_path:
+        path = args.get('path', '')
+        if not path.startswith('/') or not os.path.isdir(path):
+            return '运行目录必须是已存在的绝对路径!'
+        command = args.get('command', '').strip()
+        if not command or len(command) > 2000:
+            return '启动命令不能为空!'
+        for v in (path, command):
+            if '\n' in v or '\r' in v or '\x00' in v:
+                return '运行目录和启动命令不能包含换行!'
+    return None
 
 
 def checkArgs(data, ck=[]):
@@ -337,8 +382,12 @@ def addJob():
     if not data[0]:
         return data[1]
 
+    err = checkJobFields(args)
+    if err:
+        return mw.returnJson(False, err)
+
     program = args['name']
-    command = args['command']
+    command = args['command'].strip()
     path = args['path']
     numprocs = args['numprocs']
     user = args['user']
@@ -350,6 +399,9 @@ def addJob():
     w_body += "command=" + command + "\n"
     w_body += "directory=" + path + "\n"
     w_body += "autorestart=true" + "\n"
+    # 停止/重启时结束整个进程组, 避免 sh -c 启动的子进程变成孤儿继续运行
+    w_body += "stopasgroup=true" + "\n"
+    w_body += "killasgroup=true" + "\n"
     w_body += "startsecs=3" + "\n"
     w_body += "startretries=3" + "\n"
     w_body += "stdout_logfile=" + log_dir + program + ".out.log" + "\n"
@@ -453,6 +505,9 @@ def updateJob():
     data = checkArgs(args, ["name", 'user', 'numprocs', 'priority'])
     if not data[0]:
         return data[1]
+    err = checkJobFields(args, need_path=False)
+    if err:
+        return mw.returnJson(False, err)
     user = args['user']
     numprocs = args['numprocs']
     priority = args['priority']
@@ -465,10 +520,10 @@ def updateJob():
         infos = fr.readlines()
 
     for line in infos:
-        if "command=" in line.strip():
-            mess["command"] = line.strip().split('=')[1]
-        if "directory=" in line.strip():
-            mess["path"] = line.strip().split('=')[1]
+        if line.strip().startswith("command="):
+            mess["command"] = line.strip().split('=', 1)[1]
+        if line.strip().startswith("directory="):
+            mess["path"] = line.strip().split('=', 1)[1]
 
     # print(mess)
     log_file_name = getServerDir() + '/log/' + name
@@ -478,6 +533,9 @@ def updateJob():
     w_body += "command=" + mess["command"] + "\n"
     w_body += "directory=" + mess["path"] + "\n"
     w_body += "autorestart=true" + "\n"
+    # 停止/重启时结束整个进程组, 避免 sh -c 启动的子进程变成孤儿继续运行
+    w_body += "stopasgroup=true" + "\n"
+    w_body += "killasgroup=true" + "\n"
     w_body += "startsecs=3" + "\n"
     w_body += "startretries=3" + "\n"
     w_body += "stdout_logfile=" + log_file_name + ".out.log" + "\n"

@@ -105,6 +105,9 @@ def parseHostsAllow(value):
 
 
 def toInt(value, default, low, high):
+    # 表单里留空(或隐藏字段)时使用默认值
+    if value is None or str(value).strip() == '':
+        return default
     try:
         n = int(str(value).strip())
     except (TypeError, ValueError):
@@ -594,7 +597,16 @@ def rec_save(args):
         except KeyError:
             owner = str(os.stat(path).st_uid)
         if owner != 'www':
-            return fail('目录所有者是 %s, rsync 服务以 www 身份写入会失败。请先在终端执行: chown -R www:www %s' % (owner, shlex.quote(path)))
+            real = os.path.realpath(path)
+            # 面板管理的 /www 下的目录(不含软件目录 /www/server)自动改为 www 所有, 与网站目录一致;
+            # 其他位置不擅自修改权限, 提示用户确认后自行处理
+            if real.startswith('/www/') and not (real + '/').startswith('/www/server/') and not os.path.islink(path):
+                r = subprocess.run(['chown', '-R', 'www:www', real], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600)
+                if r.returncode != 0:
+                    return fail('修改目录所有者失败: ' + (r.stderr or '').strip()[-200:])
+            else:
+                return fail('目录所有者是 %s, rsync 服务以 www 身份写入会失败。请先在终端执行: chown -R www:www %s' % (owner, shlex.quote(path)))
 
     item = {
         'name': name,

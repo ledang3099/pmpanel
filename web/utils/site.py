@@ -2420,8 +2420,11 @@ location ^~ {from} {\n\
                 thisdb.setOption('ssl_email', email)
             log_file = self.letLogFile() if response_type == 'acme-let' else self.acmeLogFile()
             manual = apply_type == 'dns' and dnspai == 'none'
-            if apply_type == 'file' and (wildcard_domain == 'true' or any(d.startswith('*.') for d in selected)):
-                raise ValueError('泛域名必须使用 DNS 验证。')
+            if apply_type == 'file':
+                # 文件验证不支持泛域名; "自动组合泛域名"开关只对 DNS 验证有效, 文件验证时忽略
+                wildcard_domain = ''
+                if any(d.startswith('*.') for d in selected):
+                    raise ValueError('泛域名必须使用 DNS 验证。')
             if apply_type == 'dns' and wildcard_domain == 'true':
                 roots = [self.getDomainRootName(name.removeprefix('*.')) for name in selected]
                 selected = list(dict.fromkeys(name for root in roots for name in (root, '*.' + root)))

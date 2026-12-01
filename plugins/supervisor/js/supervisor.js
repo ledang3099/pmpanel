@@ -1,12 +1,11 @@
 
 function myPost(method,args,callback, title){
 
-    var _args = null; 
-    if (typeof(args) == 'string'){
-        _args = JSON.stringify(str2Obj(args));
-    } else {
-        _args = JSON.stringify(args);
-    }
+    var _obj = (typeof(args) == 'string') ? str2Obj(args) : (args || {});
+    // 面板按 shell 规则拆分插件参数, 启动命令中的空格、引号、冒号会被拆坏;
+    // 整体 base64 编码后作为单个参数传给插件, 由插件 getArgs() 解码
+    var _json = JSON.stringify(_obj);
+    var _args = JSON.stringify({b64: btoa(unescape(encodeURIComponent(_json)))});
 
     var _title = '正在获取...';
     if (typeof(title) != 'undefined'){

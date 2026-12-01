@@ -86,6 +86,7 @@ def mwcli(mw_input=0):
             '(27)   查看防火墙信息',
             '(28)   自动识别防火墙端口到面板',
             '(29)   自动识别配置站点信息',
+            '(30)   关闭授权IP限制',
             '(100)  开启PHP52显示',
             '(101)  关闭PHP52显示',
             '(200)  切换Linux系统软件源',
@@ -114,7 +115,7 @@ def mwcli(mw_input=0):
     nums = [
         1, 2, 3, 4, 5, 6, 7,
         10, 11, 12, 13, 14, 15,
-        20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+        20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
         100, 101, 
         200, 201, 202
     ]
@@ -261,6 +262,12 @@ def mwcli(mw_input=0):
         from utils.site_reflect import parse as MwParse
         MwParse()
         mw.echoInfo("自动识别配置站点信息成功!")
+    elif mw_input == 30:
+        if thisdb.getOption('panel_auth_ip', default=''):
+            thisdb.setOption('panel_auth_ip', '')
+            mw.echoInfo("已关闭授权IP限制, 所有 IP 均可访问面板!")
+        else:
+            mw.echoInfo("未设置授权IP限制!")
     elif mw_input == 100:
         php_conf = panel_dir + '/plugins/php/info.json'
         if os.path.exists(php_conf):

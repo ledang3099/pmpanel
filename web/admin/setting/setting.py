@@ -256,3 +256,35 @@ def set_port():
 
     return mw.returnData(True, '端口保存成功!')
  
+
+# 授权 IP: 只有列表中的 IP/网段可以访问面板
+@blueprint.route('/get_auth_ip', endpoint='get_auth_ip', methods=['POST'])
+@panel_login_required
+def get_auth_ip():
+    import utils.panel_auth_ip as panel_auth_ip
+    raw = thisdb.getOption(panel_auth_ip.OPTION, default='') or ''
+    return mw.returnData(True, 'ok', {
+        'list': [x for x in raw.split(',') if x],
+        'client_ip': mw.getClientIp(),
+    })
+
+
+@blueprint.route('/set_auth_ip', endpoint='set_auth_ip', methods=['POST'])
+@panel_login_required
+@panel_not_temp_login
+def set_auth_ip():
+    import utils.panel_auth_ip as panel_auth_ip
+    items, err = panel_auth_ip.parse(request.form.get('ips', ''))
+    if err:
+        return mw.returnData(False, err)
+    client_ip = mw.getClientIp()
+    # 防止把当前访问者自己挡在外面
+    if items and not panel_auth_ip.isAllowed(client_ip, panel_auth_ip.networks(items)):
+        return mw.returnData(False, '当前访问 IP(%s)不在列表中, 保存后将无法访问面板。请先把它加入列表。' % client_ip)
+    thisdb.setOption(panel_auth_ip.OPTION, ','.join(items))
+    panel_auth_ip.clearCache()
+    if items:
+        mw.writeLog('面板设置', '设置授权IP: %s' % ', '.join(items))
+        return mw.returnData(True, '已设置授权IP, 共 %d 项' % len(items))
+    mw.writeLog('面板设置', '取消授权IP限制')
+    return mw.returnData(True, '已取消授权IP限制, 所有 IP 均可访问')
