@@ -2678,12 +2678,13 @@ function newSSL(siteName, id, domains){
 			pdata['force'] = 'true';
 		}
 
-		if($("#wildcard_domain").prop("checked")){
-			pdata['wildcard_domain'] = 'true'; 
-		}
-
 		var apply_type = $('input[name="apply_type"]:checked').val();
 		pdata['apply_type'] = apply_type;
+
+		// 泛域名只用于 DNS 验证; 选文件验证时该选项虽被隐藏但仍为勾选状态
+		if(apply_type == 'dns' && $("#wildcard_domain").prop("checked")){
+			pdata['wildcard_domain'] = 'true';
+		}
 		if (apply_type == 'dns'){
 			pdata['dnspai'] = $('#dnsapi_option option:selected').val();
 		}
@@ -2764,12 +2765,13 @@ function newAcmeHandApplyNotice(siteName, id, domains, data, lets){
 					pdata['force'] = 'true';
 				}
 
-				if($("#wildcard_domain").prop("checked")){
-					pdata['wildcard_domain'] = 'true'; 
-				}
-
 				var apply_type = $('input[name="apply_type"]:checked').val();
 				pdata['apply_type'] = apply_type;
+
+				// 泛域名只用于 DNS 验证; 选文件验证时该选项虽被隐藏但仍为勾选状态
+				if(apply_type == 'dns' && $("#wildcard_domain").prop("checked")){
+					pdata['wildcard_domain'] = 'true';
+				}
 
 				var apply_ca = $('input[name="apply_ca"]:checked').val();
 				pdata['apply_ca'] = apply_ca;
@@ -2804,12 +2806,13 @@ function newAcmeSSL(siteName, id, domains){
 			pdata['force'] = 'true';
 		}
 
-		if($("#wildcard_domain").prop("checked")){
-			pdata['wildcard_domain'] = 'true'; 
-		}
-
 		var apply_type = $('input[name="apply_type"]:checked').val();
 		pdata['apply_type'] = apply_type;
+
+		// 泛域名只用于 DNS 验证; 选文件验证时该选项虽被隐藏但仍为勾选状态
+		if(apply_type == 'dns' && $("#wildcard_domain").prop("checked")){
+			pdata['wildcard_domain'] = 'true';
+		}
 
 		var apply_ca = $('input[name="apply_ca"]:checked').val();
 		pdata['apply_ca'] = apply_ca;
