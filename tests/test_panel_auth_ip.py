@@ -43,6 +43,38 @@ class PanelAuthIpTests(unittest.TestCase):
         self.assertTrue(auth_ip.isAllowed('::1', nets))
         self.assertTrue(auth_ip.isAllowed('8.8.8.8', []))
 
+    def test_resolve_without_trusted_proxy_ignores_headers(self):
+        self.assertEqual(auth_ip.resolveClientIp('127.0.0.1', '1.2.3.4', '1.2.3.4', []), '127.0.0.1')
+        nets = auth_ip.networks(['127.0.0.1'])
+        # 不是来自可信代理: 访问者自己带的头一律忽略(防伪造)
+        self.assertEqual(auth_ip.resolveClientIp('8.8.8.8', '1.2.3.4', '1.2.3.4', nets), '8.8.8.8')
+
+    def test_resolve_through_trusted_proxy(self):
+        nets = auth_ip.networks(['127.0.0.1', '::1', '10.0.0.0/8'])
+        # 代理用 $proxy_add_x_forwarded_for 追加真实地址到最右边; 左边是访问者自带(可伪造)的值
+        self.assertEqual(auth_ip.resolveClientIp('127.0.0.1', '1.2.3.4, 203.0.113.9', '', nets), '203.0.113.9')
+        # 多级代理: 跳过可信的内网代理
+        self.assertEqual(auth_ip.resolveClientIp('127.0.0.1', '203.0.113.9, 10.1.2.3', '', nets), '203.0.113.9')
+        self.assertEqual(auth_ip.resolveClientIp('::ffff:127.0.0.1', '', '198.51.100.7', nets), '198.51.100.7')
+        # 本机脚本直接访问(无头): 仍是回环地址
+        self.assertEqual(auth_ip.resolveClientIp('127.0.0.1', '', '', nets), '127.0.0.1')
+
+    def test_resolve_rejects_garbage_header(self):
+        nets = auth_ip.networks(['127.0.0.1'])
+        ip = auth_ip.resolveClientIp('127.0.0.1', 'not-an-ip', '', nets)
+        self.assertEqual(ip, '')
+        self.assertFalse(auth_ip.isAllowed(ip, auth_ip.networks(['1.2.3.4'])))
+
+    def test_proxy_config_defaults(self):
+        self.assertEqual(auth_ip.proxyConfig(''), (False, ['127.0.0.1', '::1']))
+        self.assertEqual(auth_ip.proxyConfig('{"open": true, "proxies": ["10.0.0.1"]}'), (True, ['10.0.0.1']))
+        self.assertEqual(auth_ip.proxyConfig('garbage'), (False, ['127.0.0.1', '::1']))
+
+    def test_load_proxy_only_when_open(self):
+        self.assertEqual(auth_ip.loadProxy(lambda n, default='': '{"open": false}'), [])
+        auth_ip.clearCache()
+        self.assertEqual(len(auth_ip.loadProxy(lambda n, default='': '{"open": true}')), 2)
+
     def test_load_reads_option_and_caches(self):
         calls = []
 

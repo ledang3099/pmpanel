@@ -270,9 +270,13 @@ def _ipGuardMiddleware(wsgi_app):
         if environ.get('PATH_INFO', '').startswith('/socket.io'):
             try:
                 nets = panel_auth_ip.load(thisdb.getOption)
+                proxies = panel_auth_ip.loadProxy(thisdb.getOption)
             except Exception:
-                nets = []
-            if not panel_auth_ip.isAllowed(environ.get('REMOTE_ADDR', ''), nets):
+                nets, proxies = [], []
+            client = panel_auth_ip.resolveClientIp(environ.get('REMOTE_ADDR', ''),
+                                                   environ.get('HTTP_X_FORWARDED_FOR', ''),
+                                                   environ.get('HTTP_X_REAL_IP', ''), proxies)
+            if not panel_auth_ip.isAllowed(client, nets):
                 start_response('403 FORBIDDEN', [('Content-Type', 'text/plain; charset=utf-8')])
                 return [b'Forbidden']
         return wsgi_app(environ, start_response)

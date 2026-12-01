@@ -92,3 +92,82 @@ def load(get_option):
 def clearCache():
     _CACHE['at'] = 0.0
     _CACHE['raw'] = None
+    _PROXY_CACHE['at'] = 0.0
+    _PROXY_CACHE['raw'] = None
+
+
+# ------------------------------- 可信代理模式 ---------------------------------
+# 面板经本机(或指定)反向代理访问时, 所有请求的 remote_addr 都是代理地址(如 127.0.0.1),
+# 授权 IP 和登录失败计数都会失效。开启后, 只有来自可信代理的请求才读取 X-Forwarded-For /
+# X-Real-IP 得到访问者真实 IP; 其他来源的请求忽略这两个头, 防止伪造。
+# 反向代理需设置: proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#                 proxy_set_header X-Real-IP $remote_addr;
+
+PROXY_OPTION = 'panel_trusted_proxy'
+DEFAULT_PROXIES = ['127.0.0.1', '::1']
+_PROXY_CACHE = {'at': 0.0, 'raw': None, 'nets': []}
+
+
+def proxyConfig(raw):
+    '''配置以 JSON 保存: {"open": bool, "proxies": [...]}; 返回 (open, proxies)'''
+    import json
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    proxies = data.get('proxies')
+    if not isinstance(proxies, list) or not proxies:
+        proxies = list(DEFAULT_PROXIES)
+    return bool(data.get('open')), [str(x) for x in proxies]
+
+
+def loadProxy(get_option):
+    '''返回可信代理网段列表; 未开启可信代理模式时返回空列表'''
+    now = time.time()
+    if now - _PROXY_CACHE['at'] < _CACHE_SECONDS:
+        return _PROXY_CACHE['nets']
+    raw = get_option(PROXY_OPTION, default='') or ''
+    if raw != _PROXY_CACHE['raw']:
+        _PROXY_CACHE['raw'] = raw
+        is_open, proxies = proxyConfig(raw)
+        _PROXY_CACHE['nets'] = networks(proxies) if is_open else []
+    _PROXY_CACHE['at'] = now
+    return _PROXY_CACHE['nets']
+
+
+def _inNets(ip, nets):
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr.version == n.version and addr in n for n in nets)
+
+
+def resolveClientIp(remote_addr, forwarded_for='', real_ip='', proxy_nets=None):
+    '''计算访问者真实 IP。
+    - 未开启可信代理, 或请求不是来自可信代理: 直接使用 remote_addr
+    - 来自可信代理: 从 X-Forwarded-For 最右边开始跳过可信代理, 取第一个不可信地址
+      (最右边的地址由离面板最近的代理写入, 不能被访问者伪造); 没有该头时用 X-Real-IP
+    - 头里的地址不合法时返回空字符串, 授权 IP 检查会按"不允许"处理'''
+    remote = normalizeIp(remote_addr)
+    if not proxy_nets or not _inNets(remote, proxy_nets):
+        return remote
+    chain = [normalizeIp(x) for x in str(forwarded_for or '').split(',') if x.strip()]
+    for ip in reversed(chain):
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            return ''
+        if not _inNets(ip, proxy_nets):
+            return ip
+    real = normalizeIp(real_ip)
+    if real:
+        try:
+            ipaddress.ip_address(real)
+        except ValueError:
+            return ''
+        if not _inNets(real, proxy_nets):
+            return real
+    return remote

@@ -263,9 +263,14 @@ def set_port():
 def get_auth_ip():
     import utils.panel_auth_ip as panel_auth_ip
     raw = thisdb.getOption(panel_auth_ip.OPTION, default='') or ''
+    is_open, proxies = panel_auth_ip.proxyConfig(thisdb.getOption(panel_auth_ip.PROXY_OPTION, default='') or '')
     return mw.returnData(True, 'ok', {
         'list': [x for x in raw.split(',') if x],
         'client_ip': mw.getClientIp(),
+        'remote_addr': (request.remote_addr or '').replace('::ffff:', ''),
+        'forwarded_for': request.headers.get('X-Forwarded-For', '')[:300],
+        'real_ip': request.headers.get('X-Real-IP', '')[:60],
+        'trusted_proxy': {'open': is_open, 'proxies': proxies},
     })
 
 
@@ -288,3 +293,31 @@ def set_auth_ip():
         return mw.returnData(True, '已设置授权IP, 共 %d 项' % len(items))
     mw.writeLog('面板设置', '取消授权IP限制')
     return mw.returnData(True, '已取消授权IP限制, 所有 IP 均可访问')
+
+
+# 可信代理模式: 面板经反向代理访问时, 从可信代理传来的 X-Forwarded-For / X-Real-IP 取真实 IP
+@blueprint.route('/set_trusted_proxy', endpoint='set_trusted_proxy', methods=['POST'])
+@panel_login_required
+@panel_not_temp_login
+def set_trusted_proxy():
+    import utils.panel_auth_ip as panel_auth_ip
+    is_open = request.form.get('open', '') in ('1', 'true')
+    proxies, err = panel_auth_ip.parse(request.form.get('proxies', '') or '127.0.0.1\n::1')
+    if err:
+        return mw.returnData(False, err)
+    if not proxies:
+        proxies = list(panel_auth_ip.DEFAULT_PROXIES)
+    # 防止新设置让当前访问者被授权 IP 挡在外面
+    allowed_raw = thisdb.getOption(panel_auth_ip.OPTION, default='') or ''
+    allowed = panel_auth_ip.networks([x for x in allowed_raw.split(',') if x])
+    remote = (request.remote_addr or '').replace('::ffff:', '')
+    client = panel_auth_ip.resolveClientIp(remote, request.headers.get('X-Forwarded-For', ''),
+                                           request.headers.get('X-Real-IP', ''),
+                                           panel_auth_ip.networks(proxies) if is_open else [])
+    if allowed and not panel_auth_ip.isAllowed(client, allowed):
+        return mw.returnData(False, '按新设置识别到的访问 IP 为 %s, 不在授权IP列表中, 保存后将无法访问面板。'
+                             '请先把它加入授权IP, 或检查反向代理是否设置了 X-Forwarded-For。' % (client or '(无法识别)'))
+    thisdb.setOption(panel_auth_ip.PROXY_OPTION, json.dumps({'open': is_open, 'proxies': proxies}))
+    panel_auth_ip.clearCache()
+    mw.writeLog('面板设置', '%s可信代理模式, 可信代理: %s' % ('开启' if is_open else '关闭', ', '.join(proxies)))
+    return mw.returnData(True, '已%s可信代理模式, 当前识别到的访问 IP: %s' % ('开启' if is_open else '关闭', client))
