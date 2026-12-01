@@ -56,21 +56,33 @@ def is_number(s):
 
 
 def getArgs():
+    '''解析插件参数。两种来源:
+    1. 面板"数据库"页面(Database.call)以 key:value 列表传入, 每个参数一个字段;
+    2. 插件页面传 JSON 字符串, 面板按 shell 规则拆分后变成 "{k1:v1,k2:v2}"(引号丢失、遇空格被拆成多段)。
+    值本身可能含逗号(如多个 IP)或空格, 不带 "字段名:" 前缀的片段拼回上一个字段。'''
     args = sys.argv[2:]
     tmp = {}
-    args_len = len(args)
-    if args_len == 1:
-        t = args[0].strip('{').strip('}')
-        if t.strip() == '':
-            tmp = []
-        else:
-            t = t.split(':', 1)
-            tmp[t[0]] = t[1]
-        tmp[t[0]] = t[1]
-    elif args_len > 1:
-        for i in range(len(args)):
-            t = args[i].split(':', 1)
-            tmp[t[0]] = t[1]
+    key_re = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*):(.*)$', re.S)
+    if len(args) > 1 and all(key_re.match(a) for a in args):
+        for a in args:
+            m = key_re.match(a)
+            tmp[m.group(1)] = m.group(2)
+        return tmp
+    body = ' '.join(args).strip()
+    if body.startswith('{'):
+        body = body[1:]
+    if body.endswith('}'):
+        body = body[:-1]
+    if body.strip() == '':
+        return tmp
+    key = None
+    for part in body.split(','):
+        m = key_re.match(part)
+        if m:
+            key = m.group(1)
+            tmp[key] = m.group(2)
+        elif key is not None:
+            tmp[key] += ',' + part
     return tmp
 
 
@@ -1835,6 +1847,10 @@ def setDbAccess():
         return data[1]
     if 'username' in args and not re.match(r'^[A-Za-z0-9_.\-]{1,32}$', str(args['username'])):
         return mw.returnJson(False, '用户名不合法!')
+    if 'access' in args:
+        # 多个 IP 用逗号分隔, 去掉空格和重复项
+        items = [x.strip() for x in str(args['access']).split(',') if x.strip()]
+        args['access'] = ','.join(dict.fromkeys(items))
     if 'access' in args and not re.match(r'^[A-Za-z0-9.:%_\-/,]{1,500}$', str(args['access'])):
         return mw.returnJson(False, '访问权限格式不正确!')
     username = args['username']
