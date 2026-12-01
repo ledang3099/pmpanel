@@ -540,8 +540,19 @@ def getHost(port=False):
     return ':'.join(h[0:-1])
 
 def getClientIp():
+    '''访问者 IP; 开启可信代理模式时, 来自可信代理的请求按 X-Forwarded-For/X-Real-IP 取真实 IP'''
     from flask import request
-    return request.remote_addr.replace('::ffff:', '')
+    remote = (request.remote_addr or '').replace('::ffff:', '')
+    try:
+        import thisdb
+        import utils.panel_auth_ip as panel_auth_ip
+        nets = panel_auth_ip.loadProxy(thisdb.getOption)
+        if not nets:
+            return remote
+        return panel_auth_ip.resolveClientIp(remote, request.headers.get('X-Forwarded-For', ''),
+                                             request.headers.get('X-Real-IP', ''), nets)
+    except Exception:
+        return remote
 
 def checkDomainPanel():
     import thisdb

@@ -1655,10 +1655,27 @@ function setAuthIp() {
             '当前访问 IP: <b>' + pmEsc(d.client_ip) + '</b> <a href="javascript:;" class="btlink" id="authIpAddMe">加入列表</a></div>' +
             '<textarea id="authIpText" class="bt-input-text" style="width:100%;height:180px;font-family:monospace">' +
             pmEsc((d.list || []).join('\n')) + '</textarea>' +
-            '<p class="c7" style="margin-top:8px">误把自己挡在外面时, 在服务器终端执行 <b>pm 30</b> 解除限制。</p></div>';
+            '<p class="c7" style="margin-top:8px">误把自己挡在外面时, 在服务器终端执行 <b>pm 30</b> 解除限制。</p>' +
+            '<div style="border-top:1px solid #eee;margin-top:12px;padding-top:12px">' +
+            '<p><label style="font-weight:normal"><input type="checkbox" id="tpOpen"' + (d.trusted_proxy.open ? ' checked' : '') + '> ' +
+            '<b>可信代理模式</b>(面板通过反向代理访问时开启)</label></p>' +
+            '<p class="c7">开启后, 来自下列可信代理的请求按 X-Forwarded-For / X-Real-IP 识别访问者真实 IP; ' +
+            '反向代理需设置 <code>proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;</code></p>' +
+            '<textarea id="tpProxies" class="bt-input-text" style="width:100%;height:60px;font-family:monospace">' +
+            pmEsc((d.trusted_proxy.proxies || []).join('\n')) + '</textarea>' +
+            '<p class="c7" style="margin-top:6px">连接来源: ' + pmEsc(d.remote_addr) +
+            (d.forwarded_for ? ' | X-Forwarded-For: ' + pmEsc(d.forwarded_for) : '') +
+            (d.real_ip ? ' | X-Real-IP: ' + pmEsc(d.real_ip) : '') + '</p>' +
+            '<button type="button" class="btn btn-default btn-sm" id="tpSave">保存代理设置</button>' +
+            '</div></div>';
         layer.open({
             type: 1, title: '授权IP', area: '460px', closeBtn: 1, btn: ['保存', '取消'], content: html,
             success: function () {
+                $('#tpSave').on('click', function () {
+                    pmPost('/setting/set_trusted_proxy', { open: $('#tpOpen').prop('checked') ? '1' : '0', proxies: $('#tpProxies').val() }, function (r) {
+                        pmResult(r);
+                    });
+                });
                 $('#authIpAddMe').on('click', function () {
                     var ta = $('#authIpText'), v = $.trim(ta.val());
                     var lines = v ? v.split(/\s+/) : [];
