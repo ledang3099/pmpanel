@@ -37,7 +37,7 @@ fi
 Install_lib()
 {
 	
-	isInstall=`cat $serverPath/php/$version/etc/php.ini|grep "${LIBNAME}.so"`
+	isInstall=`cat $serverPath/php/$version/etc/php.ini|grep -E "^[[:space:]]*(zend_)?extension[[:space:]]*=[[:space:]]*([^[:space:]]*/)?${LIBNAME}\.so"`
 	if [ "${isInstall}" != "" ];then
 		echo "php-$version 已安装${LIBNAME},请选择其它版本!"
 		return
@@ -49,37 +49,44 @@ Install_lib()
 	
 	
 	if [ ! -f "$extFile" ];then
-
-		php_lib=$sourcePath/php_lib
-		mkdir -p $php_lib
-		if [ ! -d $php_lib/${LIBNAME}-${LIBV} ];then
-			if [ ! -f $php_lib/${LIBNAME}-${LIBV}.tgz ];then
-				wget -O $php_lib/${LIBNAME}-${LIBV}.tgz http://pecl.php.net/get/lib${LIBNAME}-${LIBV}.tgz
-			fi
-			cd $php_lib && tar xvf ${LIBNAME}-${LIBV}.tgz
-		fi
-		cd $php_lib/lib${LIBNAME}-${LIBV}
-
-
 		OPTIONS=""
 		if [ "$sysName" = "Darwin" ];then
 			BREW_DIR=`which brew`
 			BREW_DIR=${BREW_DIR/\/bin\/brew/}
 			LIB_DEPEND_DIR=`brew info libsodium | grep ${BREW_DIR}/Cellar/libsodium | cut -d \  -f 1 | awk 'END {print}'`
 			OPTIONS="$OPTIONS --with-sodium=${LIB_DEPEND_DIR}"
+		elif [ -f /usr/local/lib/libsodium.so ] && ! pkg-config --exists libsodium 2>/dev/null;then
+			# 源码编译安装在 /usr/local 的 libsodium
+			OPTIONS="$OPTIONS --with-sodium=/usr/local"
+			export PKG_CONFIG_PATH=$PKG_CONFIG_PATH:/usr/local/lib/pkgconfig
 		else
-			OPTIONS="$OPTIONS --with-sodium=$serverPath/lib/libsodium"
+			OPTIONS="$OPTIONS --with-sodium"
+		fi
+
+		build_dir=""
+		if [ -d $sourcePath/php${version}/ext/${LIBNAME} ];then
+			# PHP 7.2+ 自带 sodium 扩展, 直接用对应版本的源码编译
+			cd $sourcePath/php${version}/ext/${LIBNAME}
+		else
+			php_lib=$sourcePath/php_lib
+			mkdir -p $php_lib
+			if [ ! -s $php_lib/${LIBNAME}-${LIBV}.tgz ];then
+				wget -O $php_lib/${LIBNAME}-${LIBV}.tgz https://pecl.php.net/get/lib${LIBNAME}-${LIBV}.tgz
+			fi
+			cd $php_lib && tar xvf ${LIBNAME}-${LIBV}.tgz
+			build_dir=$php_lib/lib${LIBNAME}-${LIBV}
+			cd $build_dir
 		fi
 
 		$serverPath/php/$version/bin/phpize
 		./configure --with-php-config=$serverPath/php/$version/bin/php-config $OPTIONS
 		make clean && make && make install && make clean
 
-		if [ -d $php_lib/lib${LIBNAME}-${LIBV} ];then
-			cd $php_lib && rm -rf $php_lib/lib${LIBNAME}-${LIBV}
+		if [ -n "$build_dir" ] && [ -d "$build_dir" ];then
+			rm -rf "$build_dir"
 		fi
 	fi
-	
+
 	if [ ! -f "$extFile" ];then
 		echo "ERROR!"
 		return
@@ -108,7 +115,7 @@ Uninstall_lib()
 	fi
 	
 	echo $serverPath/php/$version/etc/php.ini
-	sed -i $BAK "/${LIBNAME}.so/d" $serverPath/php/$version/etc/php.ini
+	sed -i $BAK "/[=\/]${LIBNAME}\.so[[:space:]]*$/d" $serverPath/php/$version/etc/php.ini
 	sed -i $BAK "/\[${LIBNAME}\]/d"  $serverPath/php/$version/etc/php.ini
 		
 	rm -rf $extFile
