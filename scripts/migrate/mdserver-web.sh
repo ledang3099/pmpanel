@@ -68,15 +68,29 @@ find_helper() {
 }
 
 detect_os() {
-    if grep -Eqi "openSUSE" /etc/*-release; then OSNAME=opensuse
-    elif grep -Eqi "EulerOS|openEuler" /etc/*-release; then OSNAME=euler
-    elif grep -Eqi "Amazon Linux" /etc/*-release; then OSNAME=amazon
-    elif grep -Eqi "CentOS|Fedora|Rocky|Anolis|AlmaLinux|Red Hat" /etc/*-release; then OSNAME=rhel
-    elif grep -Eqi "Debian" /etc/os-release; then OSNAME=debian
-    elif grep -Eqi "Ubuntu" /etc/os-release; then OSNAME=ubuntu
-    elif grep -Eqi "Alpine" /etc/*-release; then OSNAME=alpine
-    else OSNAME=unknow
+    # 按 /etc/os-release 的 ID 精确识别(Ubuntu 的 ID_LIKE=debian, 不能整文件匹配 "Debian")
+    local id="" like=""
+    if [ -f /etc/os-release ]; then
+        id=$(. /etc/os-release && echo "${ID}" | tr 'A-Z' 'a-z')
+        like=$(. /etc/os-release && echo "${ID_LIKE}" | tr 'A-Z' 'a-z' | awk '{print $1}')
     fi
+    os_from_id "$id" || os_from_id "$like" || OSNAME=unknow
+}
+
+os_from_id() {
+    case "$1" in
+        debian) OSNAME=debian ;;
+        # Ubuntu 有意使用 debian.sh: 与 scripts/install.sh 一致, 至今 Ubuntu 安装实际都走 debian.sh,
+        # 它按 VERSION_ID 选择新旧包名(24.04 的 libaio1t64、ntpsec-ntpdate); ubuntu.sh 自 1.0.0 起未维护
+        ubuntu) OSNAME=debian ;;
+        centos|rhel|rocky|almalinux|fedora|anolis|ol|opencloudos|tencentos) OSNAME=rhel ;;
+        amzn) OSNAME=amazon ;;
+        opensuse*|sles|suse) OSNAME=opensuse ;;
+        openeuler|euleros) OSNAME=euler ;;
+        alpine) OSNAME=alpine ;;
+        *) return 1 ;;
+    esac
+    return 0
 }
 
 stop_mw() {
