@@ -108,6 +108,7 @@ stop_mw() {
     # 只结束旧面板自身的进程(gunicorn、panel_task.py)。supervisord、system_safe 等插件守护进程
     # 也运行在旧面板的 venv 上, 先保持运行, 等路径换到 pmpanel 后再按清单重启
     local pid i
+    [ -s "$RB_HELPER" ] || die "迁移工具丢失: $RB_HELPER"
     for i in 1 2 3; do
         for pid in $(python3 -I "$RB_HELPER" panelpids --old "$OLD" 2>> "$LOG"); do
             [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ] && continue
@@ -120,6 +121,7 @@ stop_mw() {
 # 按迁移前记录的清单重启插件守护进程(迁移中: 换到 pmpanel 的 venv; 回滚: 回到旧 venv)
 restart_services() {
     [ -f "$BACKUP/services.json" ] || return 0
+    [ -s "$RB_HELPER" ] || { warn "迁移工具丢失, 无法重启插件服务: $RB_HELPER"; return 1; }
     python3 -I "$RB_HELPER" restart-services --file "$BACKUP/services.json" > "$BACKUP/restart_services.json" 2>> "$LOG"
     local rc=$?
     cat "$BACKUP/restart_services.json" >> "$LOG"
@@ -157,10 +159,10 @@ rollback() {
     command -v update-rc.d >/dev/null 2>&1 && update-rc.d -f pm remove >> "$LOG" 2>&1
     command -v chkconfig >/dev/null 2>&1 && chkconfig --del pm >> "$LOG" 2>&1
     rm -f /etc/init.d/pm /etc/rc.d/init.d/pm /usr/bin/pm
-    if [ -n "$RB_HELPER" ] && [ -f "$BACKUP/manifest.json" ]; then
+    if [ -s "$RB_HELPER" ] && [ -f "$BACKUP/manifest.json" ]; then
         python3 -I "$RB_HELPER" restore --backup "$BACKUP" >> "$LOG" 2>&1 || warn "部分文件还原失败, 原件在 $BACKUP/files"
     fi
-    if [ -n "$RB_HELPER" ] && [ "$SERVICES_TOUCHED" = "1" ]; then
+    if [ -s "$RB_HELPER" ] && [ "$SERVICES_TOUCHED" = "1" ]; then
         restart_services || warn "部分插件服务未能重新启动, 详见 $BACKUP/restart_services.json"
     fi
     if ! nginx_check_reload; then
@@ -196,7 +198,7 @@ find_helper
 if [ -z "$HELPER" ]; then
     # 单独下载 migrate.sh 运行时, 取同仓库的 helper 用于预检
     mkdir -p "$BACKUP" && chmod 700 "$BACKUP"
-    curl -fsSL "${HTTP_PREFIX}https://raw.githubusercontent.com/ledang3099/pmpanel/master/scripts/migrate/mw_to_pm.py" \
+    curl -fsSL "${PM_HELPER_URL:-${HTTP_PREFIX}https://raw.githubusercontent.com/ledang3099/pmpanel/master/scripts/migrate/mw_to_pm.py}" \
         -o "$BACKUP/mw_to_pm.py" || die "下载迁移工具失败"
     HELPER="$BACKUP/mw_to_pm.py"
 fi
@@ -242,7 +244,12 @@ if [ "$ASSUME_YES" != "1" ]; then
 fi
 
 # 回滚时 /www/server/pmpanel 会被删除, 用备份目录里的 helper 副本
-cp "$HELPER" "$BACKUP/mw_to_pm.py" && RB_HELPER="$BACKUP/mw_to_pm.py"
+# (单独下载 migrate.sh 运行时, helper 本来就下载在备份目录里, 不能再复制到自身)
+if [ "$HELPER" != "$BACKUP/mw_to_pm.py" ]; then
+    cp "$HELPER" "$BACKUP/mw_to_pm.py" || die "复制迁移工具到 $BACKUP 失败"
+fi
+RB_HELPER="$BACKUP/mw_to_pm.py"
+[ -s "$RB_HELPER" ] || die "迁移工具 $RB_HELPER 不存在"
 python3 -I "$RB_HELPER" services --out "$BACKUP/services.json" >> "$LOG" 2>&1 || die "检查插件服务失败"
 
 # ------------------------------------------------------------------ 2. 停止 mw
