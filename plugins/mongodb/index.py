@@ -152,19 +152,31 @@ def getConfAuth():
     # return tmp.groups()[0].strip()
 
 def getArgs():
+    '''解析插件参数。面板会把插件页面传来的 JSON 对象转成 key:value 参数列表(每个字段一项, 值里可含逗号、冒号、空格);
+    兼容旧格式: 单个 "{k1:v1,k2:v2}" 字符串(不带 "字段名:" 前缀的片段属于上一个字段的值)。'''
     args = sys.argv[2:]
     tmp = {}
-
-    # 兼容前端传 {} / 空参数: 去掉花括号后为空的直接跳过, 避免 split 后越界
-    for arg in args:
-        arg = arg.strip().strip('{').strip('}').strip()
-        if arg == '':
-            continue
-        t = arg.split(':', 1)
-        if len(t) < 2:
-            continue
-        tmp[t[0]] = t[1]
-
+    key_re = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*):(.*)$', re.S)
+    if args and not args[0].lstrip().startswith('{') and all(key_re.match(a) for a in args):
+        for a in args:
+            m = key_re.match(a)
+            tmp[m.group(1)] = m.group(2)
+        return tmp
+    body = ' '.join(args).strip()
+    if body.startswith('{'):
+        body = body[1:]
+    if body.endswith('}'):
+        body = body[:-1]
+    if body.strip() == '':
+        return tmp
+    key = None
+    for part in body.split(','):
+        m = key_re.match(part)
+        if m:
+            key = m.group(1)
+            tmp[key] = m.group(2)
+        elif key is not None:
+            tmp[key] += ',' + part
     return tmp
 
 def checkArgs(data, ck=[]):

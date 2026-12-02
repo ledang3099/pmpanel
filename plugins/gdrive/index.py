@@ -53,12 +53,12 @@ gd.setDebug(False)
 
 
 def getArgs():
-    '''解析插件参数。前端传 JSON, 面板按 shell 规则拆分后变成 "{k1:v1,k2:v2}"(引号丢失、遇空格拆成多段);
-    不带 "字段名:" 前缀的片段属于上一个字段的值(值本身可能含逗号、冒号或空格)。'''
+    '''解析插件参数。面板会把插件页面传来的 JSON 对象转成 key:value 参数列表(每个字段一项, 值里可含逗号、冒号、空格);
+    兼容旧格式: 单个 "{k1:v1,k2:v2}" 字符串(不带 "字段名:" 前缀的片段属于上一个字段的值)。'''
     args = sys.argv[2:]
     tmp = {}
     key_re = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*):(.*)$', re.S)
-    if len(args) > 1 and all(key_re.match(a) for a in args):
+    if args and not args[0].lstrip().startswith('{') and all(key_re.match(a) for a in args):
         for a in args:
             m = key_re.match(a)
             tmp[m.group(1)] = m.group(2)

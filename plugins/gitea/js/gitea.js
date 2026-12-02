@@ -133,9 +133,14 @@ function giteaUserList(page, search) {
         var page = 1;
     }
     
+    // 分页回调只传页码: 沿用上次的搜索词; 从菜单打开(不带参数)时清空
+    if (typeof(search) == 'undefined') {
+        search = (arguments.length == 0) ? '' : (window.gitUserSearch || '');
+    }
+    window.gitUserSearch = search;
     _data['page'] = page;
     _data['page_size'] = 10;
-    if(typeof(search) != 'undefined'){
+    if (search !== '') {
         _data['search'] = search;
     }
 
@@ -213,6 +218,7 @@ function userProjectList(user, search){
 
 function userProjectListPost(user, search){
     var req = {};
+    var isPage = !isNaN(user);
     if (!isNaN(user)){
         req['page'] = user;
         req['name'] = user = getCookie('gogsUserSelected');
@@ -223,10 +229,12 @@ function userProjectListPost(user, search){
     }
     
     req['page_size'] = 5;
-    req['search'] = '';
-    if(typeof(search) != 'undefined'){
-        req['search'] = search;
+    // 翻页(user 为页码)时沿用当前搜索词, 新打开某个用户的项目列表时清空
+    if (typeof(search) == 'undefined') {
+        search = isPage ? (window.gitProjectSearch || '') : '';
     }
+    window.gitProjectSearch = search;
+    req['search'] = search;
     
     gogsPost('user_project_list', req, function(data){
         var rdata = [];
@@ -356,9 +364,14 @@ function gogsRepoListPage(page, search){
         var page = 1;
     }
     
+    // 分页回调只传页码: 沿用上次的搜索词; 重新打开列表时由调用方传入空串
+    if (typeof(search) == 'undefined') {
+        search = (arguments.length == 0) ? '' : (window.gitRepoSearch || '');
+    }
+    window.gitRepoSearch = search;
     _data['page'] = page;
     _data['page_size'] = 10;
-    if(typeof(search) != 'undefined'){
+    if (search !== '') {
         _data['search'] = search;
     }
 
@@ -511,7 +524,7 @@ function giteaRepoList() {
 
     $(".soft-man-con").html(content);
 
-    gogsRepoListPage(1);
+    gogsRepoListPage(1, '');
 }
 
 function projectScriptSelfRender(user, name){
