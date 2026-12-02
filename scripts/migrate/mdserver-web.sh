@@ -94,6 +94,7 @@ os_from_id() {
 }
 
 stop_mw() {
+    MW_STOPPED=1
     say "停止 mdserver-web 面板(网站和数据库服务不受影响)"
     for f in /etc/init.d/mw /etc/rc.d/init.d/mw "$OLD/scripts/init.d/mw"; do
         [ -f "$f" ] && bash "$f" stop >> "$LOG" 2>&1 && break
@@ -115,7 +116,6 @@ stop_mw() {
         done
         sleep 2
     done
-    MW_STOPPED=1
 }
 
 start_mw() {
@@ -147,7 +147,7 @@ rollback() {
     fi
     if [ "$MW_STOPPED" = "1" ] && [ -d "$OLD" ]; then
         say "重新启动 mdserver-web"
-        start_mw
+        start_mw || { warn "无法重新启动 mdserver-web, 请查看日志: $LOG"; return; }
     fi
     warn "已回滚, mdserver-web 保持原样。日志: $LOG"
 }
@@ -215,19 +215,24 @@ if [ "$ASSUME_YES" != "1" ]; then
     [ "$answer" = "yes" ] || { STAGE=done; die "已取消"; }
 fi
 
-# ------------------------------------------------------------------ 2. 备份
+# ------------------------------------------------------------------ 2. 停止 mw
+STAGE=stop_mw
+stop_mw
+
+# ------------------------------------------------------------------ 3. 备份
 STAGE=backup
-say "备份旧面板到 $BACKUP/mdserver-web.tar.gz"
-tar --exclude="./bin" --exclude="./lib" --exclude="./lib64" --exclude="./include" --exclude="./logs" \
-    -czf "$BACKUP/mdserver-web.tar.gz" -C "$OLD" . >> "$LOG" 2>&1 || die "备份失败"
+archive="$BACKUP/mdserver-web.tar.gz"
+say "备份旧面板到 $archive"
+if ! tar --exclude="./bin" --exclude="./lib" --exclude="./lib64" --exclude="./include" --exclude="./logs" \
+    -czf "$archive.partial" -C "$OLD" . >> "$LOG" 2>&1 ||
+    ! mv "$archive.partial" "$archive" >> "$LOG" 2>&1; then
+    rm -f "$archive.partial"
+    die "备份失败"
+fi
 for f in /var/spool/cron/crontabs/root /var/spool/cron/root; do
     [ -f "$f" ] && cp -a "$f" "$BACKUP/crontab.root"
 done
 [ -d /www/server/cron ] && tar -czf "$BACKUP/cron.tar.gz" -C /www/server cron >> "$LOG" 2>&1
-
-# ------------------------------------------------------------------ 3. 停止 mw
-STAGE=stop_mw
-stop_mw
 
 # ------------------------------------------------------------------ 4. 部署 pmpanel 代码
 STAGE=download
