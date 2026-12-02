@@ -44,6 +44,7 @@ done
 STAGE=init
 NEW_CREATED=0
 MW_STOPPED=0
+SERVICES_TOUCHED=0
 
 say()  { echo -e "\033[32m==>\033[0m $*" | tee -a "$LOG"; }
 warn() { echo -e "\033[33m[!]\033[0m $*" | tee -a "$LOG"; }
@@ -58,6 +59,7 @@ echo "---- $(date) migrate start ----" >> "$LOG"
 
 # mw_to_pm.py: 迁移前用新代码包里的版本(下载后), 预检阶段用脚本同目录的版本
 HELPER=""
+RB_HELPER=""
 find_helper() {
     local self_dir="$SELF_DIR"
     if [ -f "$NEW/scripts/migrate/mw_to_pm.py" ]; then
@@ -103,19 +105,35 @@ stop_mw() {
     command -v update-rc.d >/dev/null 2>&1 && update-rc.d -f mw remove >> "$LOG" 2>&1
     command -v chkconfig >/dev/null 2>&1 && chkconfig --del mw >> "$LOG" 2>&1
     command -v systemctl >/dev/null 2>&1 && systemctl disable mw mw-task >> "$LOG" 2>&1
-    # 结束所有可执行文件或工作目录在旧面板目录下的进程
-    local pid exe cwd i
+    # 只结束旧面板自身的进程(gunicorn、panel_task.py)。supervisord、system_safe 等插件守护进程
+    # 也运行在旧面板的 venv 上, 先保持运行, 等路径换到 pmpanel 后再按清单重启
+    local pid i
     for i in 1 2 3; do
-        for pid in $(ls /proc | grep -E '^[0-9]+$'); do
-            exe=$(readlink /proc/$pid/exe 2>/dev/null)
-            cwd=$(readlink /proc/$pid/cwd 2>/dev/null)
+        for pid in $(python3 -I "$RB_HELPER" panelpids --old "$OLD" 2>> "$LOG"); do
             [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ] && continue
-            case "$exe$cwd" in
-                *"$OLD"*) kill $([ $i = 3 ] && echo -9) "$pid" 2>/dev/null ;;
-            esac
+            kill $([ $i = 3 ] && echo -9) "$pid" 2>/dev/null
         done
         sleep 2
     done
+}
+
+# 按迁移前记录的清单重启插件守护进程(迁移中: 换到 pmpanel 的 venv; 回滚: 回到旧 venv)
+restart_services() {
+    [ -f "$BACKUP/services.json" ] || return 0
+    python3 -I "$RB_HELPER" restart-services --file "$BACKUP/services.json" > "$BACKUP/restart_services.json" 2>> "$LOG"
+    local rc=$?
+    cat "$BACKUP/restart_services.json" >> "$LOG"
+    return $rc
+}
+
+nginx_check_reload() {
+    local ngx=/www/server/openresty/nginx/sbin/nginx conf=/www/server/openresty/nginx/conf/nginx.conf
+    [ -x "$ngx" ] || return 0
+    if $ngx -t -c $conf >> "$LOG" 2>&1; then
+        $ngx -s reload -c $conf >> "$LOG" 2>&1
+        return 0
+    fi
+    return 1
 }
 
 start_mw() {
@@ -139,8 +157,16 @@ rollback() {
     command -v update-rc.d >/dev/null 2>&1 && update-rc.d -f pm remove >> "$LOG" 2>&1
     command -v chkconfig >/dev/null 2>&1 && chkconfig --del pm >> "$LOG" 2>&1
     rm -f /etc/init.d/pm /etc/rc.d/init.d/pm /usr/bin/pm
-    if [ -n "$HELPER" ] && [ -f "$BACKUP/manifest.json" ]; then
-        python3 "$HELPER" restore --backup "$BACKUP" >> "$LOG" 2>&1 || warn "部分文件还原失败, 原件在 $BACKUP/files"
+    if [ -n "$RB_HELPER" ] && [ -f "$BACKUP/manifest.json" ]; then
+        python3 -I "$RB_HELPER" restore --backup "$BACKUP" >> "$LOG" 2>&1 || warn "部分文件还原失败, 原件在 $BACKUP/files"
+    fi
+    if [ -n "$RB_HELPER" ] && [ "$SERVICES_TOUCHED" = "1" ]; then
+        restart_services || warn "部分插件服务未能重新启动, 详见 $BACKUP/restart_services.json"
+    fi
+    if ! nginx_check_reload; then
+        warn "OpenResty 配置检查未通过(网站仍按旧配置运行, 但重启 OpenResty 会失败)。请执行:"
+        warn "  /www/server/openresty/nginx/sbin/nginx -t -c /www/server/openresty/nginx/conf/nginx.conf"
+        warn "  并把输出和 $LOG 发给维护者"
     fi
     if [ "$NEW_CREATED" = "1" ] && [ -d "$NEW" ]; then
         rm -rf "$NEW"
@@ -215,6 +241,10 @@ if [ "$ASSUME_YES" != "1" ]; then
     [ "$answer" = "yes" ] || { STAGE=done; die "已取消"; }
 fi
 
+# 回滚时 /www/server/pmpanel 会被删除, 用备份目录里的 helper 副本
+cp "$HELPER" "$BACKUP/mw_to_pm.py" && RB_HELPER="$BACKUP/mw_to_pm.py"
+python3 -I "$RB_HELPER" services --out "$BACKUP/services.json" >> "$LOG" 2>&1 || die "检查插件服务失败"
+
 # ------------------------------------------------------------------ 2. 停止 mw
 STAGE=stop_mw
 stop_mw
@@ -280,22 +310,19 @@ PMINIT=/etc/init.d/pm; [ -f /etc/rc.d/init.d/pm ] && PMINIT=/etc/rc.d/init.d/pm
 STAGE=fixfiles
 say "修正写有旧面板路径的系统文件"
 python3 -I "$HELPER" fixfiles --backup "$BACKUP" > "$BACKUP/fixfiles.json" 2>> "$LOG" || die "修正文件失败"
-if command -v systemctl >/dev/null 2>&1; then
-    systemctl daemon-reload >> "$LOG" 2>&1
-    for svc in supervisor supervisord system_safe tamper_proof_py; do
-        systemctl is-active --quiet "$svc" 2>/dev/null && systemctl restart "$svc" >> "$LOG" 2>&1
-    done
-fi
+say "重启使用面板环境的插件服务(supervisor 等)"
+SERVICES_TOUCHED=1
+restart_services || die "插件服务重启失败, 详见 $BACKUP/restart_services.json"
 
 # ------------------------------------------------------------------ 8. 重建计划任务、插件 lua、重置密码
 STAGE=post
 say "重新生成计划任务和插件脚本, 重置管理员密码"
-(cd "$NEW" && "$NEW/bin/python3" "$HELPER" post --backup "$BACKUP" --new "$NEW") > "$BACKUP/post.json" 2>> "$LOG" \
-    || warn "部分后续步骤有错误, 详见 $BACKUP/post.json"
-if [ -x /www/server/openresty/nginx/sbin/nginx ]; then
-    /www/server/openresty/nginx/sbin/nginx -t -c /www/server/openresty/nginx/conf/nginx.conf >> "$LOG" 2>&1 \
-        && /www/server/openresty/nginx/sbin/nginx -s reload -c /www/server/openresty/nginx/conf/nginx.conf >> "$LOG" 2>&1
-fi
+(cd "$NEW" && "$NEW/bin/python3" "$HELPER" post --backup "$BACKUP" --new "$NEW") > "$BACKUP/post.json" 2>> "$LOG"
+prc=$?
+cat "$BACKUP/post.json" >> "$LOG"
+[ $prc -eq 2 ] && die "插件脚本重建后 OpenResty 配置检查未通过, 详见 $BACKUP/post.json"
+[ $prc -ne 0 ] && warn "部分后续步骤有错误, 详见 $BACKUP/post.json"
+nginx_check_reload || die "OpenResty 配置检查未通过"
 (cd "$NEW" && bash $PMINIT restart) >> "$LOG" 2>&1
 
 failpoint
@@ -306,7 +333,7 @@ say "验证"
 sleep 3
 python3 -I "$HELPER" verify --new "$NEW" --expect "$BACKUP/inspect.json" > "$BACKUP/verify.json" 2>> "$LOG"
 vcode=$?
-python3 -I - "$BACKUP/verify.json" <<'EOF'
+python3 -I - "$BACKUP/verify.json" <<'EOF' | tee -a "$LOG"
 import json, sys
 d = json.load(open(sys.argv[1]))
 for k, v in d['checks'].items():

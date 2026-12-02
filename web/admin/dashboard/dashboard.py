@@ -41,7 +41,7 @@ def admin_safe_path(path):
     if db_path == path:
         return render_template('%s/login.html' % name)
 
-    unauthorized_status = thisdb.getOption('unauthorized_status')
+    unauthorized_status = thisdb.getOption('unauthorized_status', default='0') or '0'
     if unauthorized_status == '0':
         return render_template('%s/path.html' % name)
     return Response(status=int(unauthorized_status))
