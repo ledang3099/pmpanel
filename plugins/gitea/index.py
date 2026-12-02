@@ -38,21 +38,32 @@ def getInitDFile():
 
 
 def getArgs():
+    '''解析插件参数。面板会把插件页面传来的 JSON 对象转成 key:value 参数列表(每个字段一项, 值里可含逗号、冒号、空格);
+    兼容旧格式: 单个 "{k1:v1,k2:v2}" 字符串(不带 "字段名:" 前缀的片段属于上一个字段的值)。'''
     args = sys.argv[2:]
     tmp = {}
-    args_len = len(args)
-
-    if args_len == 1:
-        t = args[0].strip('{').strip('}')
-        t = t.split(':', 1)
-        tmp[t[0]] = t[1]
-    elif args_len > 1:
-        for i in range(len(args)):
-            t = args[i].split(':', 1)
-            tmp[t[0]] = t[1]
-
+    key_re = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*):(.*)$', re.S)
+    if args and not args[0].lstrip().startswith('{') and all(key_re.match(a) for a in args):
+        for a in args:
+            m = key_re.match(a)
+            tmp[m.group(1)] = m.group(2)
+        return tmp
+    body = ' '.join(args).strip()
+    if body.startswith('{'):
+        body = body[1:]
+    if body.endswith('}'):
+        body = body[:-1]
+    if body.strip() == '':
+        return tmp
+    key = None
+    for part in body.split(','):
+        m = key_re.match(part)
+        if m:
+            key = m.group(1)
+            tmp[key] = m.group(2)
+        elif key is not None:
+            tmp[key] += ',' + part
     return tmp
-
 
 def checkArgs(data, ck=[]):
     for i in range(len(ck)):
@@ -60,6 +71,24 @@ def checkArgs(data, ck=[]):
             return (False, mw.returnJson(False, '参数:(' + ck[i] + ')没有!'))
     return (True, mw.returnJson(True, 'ok'))
 
+
+
+def pageArgs(args, default_size=10):
+    '''分页参数: page >= 1, page_size 在 1-100 之间; 非数字时使用默认值'''
+    try:
+        page = max(1, int(str(args.get('page', '1')).strip()))
+    except ValueError:
+        page = 1
+    try:
+        page_size = min(100, max(1, int(str(args.get('page_size', default_size)).strip())))
+    except ValueError:
+        page_size = default_size
+    return page, page_size
+
+
+def validUserName(name):
+    '''用户名会拼进仓库目录路径, 只允许 Gitea/Gogs 合法的用户名字符'''
+    return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}', str(name or ''))) and '..' not in str(name)
 
 def getInitdConfTpl():
     path = getPluginDir() + "/init.d/gitea.tpl"
@@ -473,12 +502,7 @@ def userList():
     import math
     args = getArgs()
 
-    data = checkArgs(args, ['page', 'page_size'])
-    if not data[0]:
-        return data[1]
-
-    page = int(args['page'])
-    page_size = int(args['page_size'])
+    page, page_size = pageArgs(args, 10)
     search = ''
     if 'search' in args:
         search = args['search']
@@ -499,7 +523,7 @@ def userList():
     list_data = pQuery(
         'select id,name,email from user ' + user_where2 + ' order by id desc limit ' + str(start) + ',' + str(page_size))
     data['list'] = mw.getPage({'count': count, 'p': page,
-                               'row': page_size, 'tojs': 'gogsUserList'})
+                               'row': page_size, 'tojs': 'giteaUserList'})
     data['page'] = page
     data['page_size'] = page_size
     data['page_count'] = int(math.ceil(count / page_size))
@@ -533,12 +557,7 @@ def repoList():
     import math
     args = getArgs()
 
-    data = checkArgs(args, ['page', 'page_size'])
-    if not data[0]:
-        return data[1]
-
-    page = int(args['page'])
-    page_size = int(args['page_size'])
+    page, page_size = pageArgs(args, 10)
     search = ''
     if 'search' in args:
         search = args['search']
@@ -577,7 +596,8 @@ def getAllUserProject(user, search=''):
     path = getRootPath() + '/' + user
     dlist = []
     if os.path.exists(path):
-        for filename in os.listdir(path):
+        # 排序后分页结果才稳定
+        for filename in sorted(os.listdir(path)):
             tmp = {}
             filePath = path + '/' + filename
             if os.path.isdir(filePath):
@@ -614,18 +634,16 @@ def userProjectList():
 
     if not 'name' in args:
         return mw.returnJson(False, '缺少参数name')
-    if 'page' in args:
-        page = int(args['page'])
-
-    if 'page_size' in args:
-        page_size = int(args['page_size'])
+    page, page_size = pageArgs(args, 5)
+    if not validUserName(args['name']):
+        return mw.returnJson(False, '用户名不正确')
 
     if 'search' in args:
         search = args['search']
 
     data = {}
 
-    ulist = getAllUserProject(args['name'])
+    ulist = getAllUserProject(args['name'], search)
     dlist_sum = len(ulist)
 
     start = (page - 1) * page_size

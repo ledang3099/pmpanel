@@ -9,6 +9,7 @@
 import os
 import sys
 import json
+import re
 import threading
 import multiprocessing
 
@@ -17,6 +18,31 @@ import subprocess
 import utils.security as security
 import core.mw as mw
 import thisdb
+
+
+def jsonArgsToArgv(args):
+    '''插件页面传来的参数是 JSON 对象字符串, 按 shell 规则拆分会丢掉引号, 值里的逗号、冒号会和字段分隔符混淆。
+    能确定是简单 JSON 对象(键为标识符, 值为字符串/数字/布尔/null)时, 转成 ["key:value", ...];
+    否则返回 None, 由调用方按原来的方式拆分。'''
+    if not isinstance(args, str) or not args.strip().startswith('{'):
+        return None
+    try:
+        data = json.loads(args)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    out = []
+    for k, v in data.items():
+        if not isinstance(k, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', k):
+            return None
+        if isinstance(v, str):
+            out.append(k + ':' + v)
+        elif v is None or isinstance(v, (bool, int, float)):
+            out.append(k + ':' + json.dumps(v))
+        else:
+            return None
+    return out
 
 class pg_thread(threading.Thread):
 
@@ -908,6 +934,9 @@ class plugin(object):
             return ('', '')
 
         # 不经过shell执行, 参数按shell规则拆分(兼容插件原有的 sys.argv 解析方式)
+        if argv_list is None:
+            # 前端传来的 JSON 对象直接转成 key:value 列表, 保留值的边界(值里可含逗号、冒号、空格)
+            argv_list = jsonArgsToArgv(args)
         if argv_list is not None:
             extra = [str(a) for a in argv_list]
         else:

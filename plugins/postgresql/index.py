@@ -52,30 +52,32 @@ def getInitDFile():
 
 
 def getArgs():
+    '''解析插件参数。面板会把插件页面传来的 JSON 对象转成 key:value 参数列表(每个字段一项, 值里可含逗号、冒号、空格);
+    兼容旧格式: 单个 "{k1:v1,k2:v2}" 字符串(不带 "字段名:" 前缀的片段属于上一个字段的值)。'''
     args = sys.argv[2:]
-
     tmp = {}
-    args_len = len(args)
-
-    if args_len == 1:
-        t = args[0].strip().strip('{}').strip()
-        if t == '':
-            return tmp
-        arg_t = t.split(',')
-        for i in range(len(arg_t)):
-            kv = arg_t[i].split(':', 1)
-            if len(kv) < 2:
-                continue
-            tmp[kv[0].strip().strip('"\'')] = kv[1].strip().strip('"\'')
-    elif args_len > 1:
-        for i in range(len(args)):
-            kv = args[i].strip().strip('{}').split(':', 1)
-            if len(kv) < 2:
-                continue
-            tmp[kv[0].strip().strip('"\'')] = kv[1].strip().strip('"\'')
-
+    key_re = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*):(.*)$', re.S)
+    if args and not args[0].lstrip().startswith('{') and all(key_re.match(a) for a in args):
+        for a in args:
+            m = key_re.match(a)
+            tmp[m.group(1)] = m.group(2)
+        return tmp
+    body = ' '.join(args).strip()
+    if body.startswith('{'):
+        body = body[1:]
+    if body.endswith('}'):
+        body = body[:-1]
+    if body.strip() == '':
+        return tmp
+    key = None
+    for part in body.split(','):
+        m = key_re.match(part)
+        if m:
+            key = m.group(1)
+            tmp[key] = m.group(2)
+        elif key is not None:
+            tmp[key] += ',' + part
     return tmp
-
 
 def getBackupDir():
     bk_path = mw.getBackupDir() + "/database/postgresql"

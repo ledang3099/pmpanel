@@ -54,16 +54,25 @@ def getInitDTpl():
 def getArgs():
     args = sys.argv[2:]
     tmp = {}
-    args_len = len(args)
-
-    if args_len == 1:
-        t = args[0].strip('{').strip('}')
-        t = t.split(':')
-        tmp[t[0]] = t[1]
-    elif args_len > 1:
-        for i in range(len(args)):
-            t = args[i].split(':', 1)
-            tmp[t[0]] = t[1]
+    key_re = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*):(.*)$', re.S)
+    if args and not args[0].lstrip().startswith('{') and all(key_re.match(a) for a in args):
+        for a in args:
+            m = key_re.match(a)
+            tmp[m.group(1)] = m.group(2)
+    else:
+        body = ' '.join(args).strip()
+        if body.startswith('{'):
+            body = body[1:]
+        if body.endswith('}'):
+            body = body[:-1]
+        key = None
+        for part in (body.split(',') if body.strip() else []):
+            m = key_re.match(part)
+            if m:
+                key = m.group(1)
+                tmp[key] = m.group(2)
+            elif key is not None:
+                tmp[key] += ',' + part
 
     # 前端把参数整体 base64 编码后传入: 面板按 shell 规则拆分参数, 原始 JSON 中的引号、空格、
     # 逗号、冒号都会被破坏(启动命令几乎都带空格), 导致只能解析出第一个字段
