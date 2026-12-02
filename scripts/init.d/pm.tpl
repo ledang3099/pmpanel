@@ -202,9 +202,9 @@ pm_status()
     
     isStart=$(ps aux |grep 'panel_task.py'|grep -v grep|awk '{print $2}')
     if [ "$isStart" != '' ];then
-        echo -e "\033[32mmw-task (pid $isStart) already running\033[0m"
+        echo -e "\033[32mpm-task (pid $isStart) already running\033[0m"
     else
-        echo -e "\033[31mmw-task not running\033[0m"
+        echo -e "\033[31mpm-task not running\033[0m"
     fi
 }
 

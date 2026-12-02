@@ -1,7 +1,7 @@
 # pmpanel 项目说明(给 Claude Code 的上下文)
 
 pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apache-2.0, 保留 LICENSE 与 NOTICE)。
-当前版本 1.2.4(`web/version.py`)。
+当前版本 1.2.5(`web/version.py`)。
 
 ## 仓库与协作规则
 
@@ -28,6 +28,7 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
 | 全局文件编辑器(非模态、多标签、跨页面保留) | `/files/get_body`, `/files/save_body` | `web/static/app/pm-editor.js`, `onlineEditFile()` 在 `public.js` |
 | 面板在线更新 | `web/utils/system/update.py`, 覆盖脚本 `scripts/update/apply_release.py` | `index.js` |
 | ModSecurity + OWASP CRS 防火墙插件 | `plugins/modsecurity/` | 同目录 |
+| 从 mdserver-web 原地迁移(只迁数据, 不复制旧代码; 失败回滚) | `scripts/migrate/mw_to_pm.py`(inspect/convert/fixfiles/post/verify/restore) | `scripts/migrate/mdserver-web.sh` |
 | 新页面公共样式与工具 | — | `pm-theme.css` 末尾的 `pm-*` 组件, `web/static/app/pm-ui.js` |
 
 ## 安全约定(已多次修过同类漏洞, 新代码请保持)
