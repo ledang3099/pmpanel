@@ -524,6 +524,11 @@ def cmdConvert(a):
         shutil.copyfile(db, new_db)
         conn = sqlite3.connect(new_db)
         execSchema(conn, schema_sql)   # 补齐 pmpanel 新增的表/列
+        # 补齐缺失的默认设置(值已存在的不动)
+        for name, value, otype in DEFAULT_OPTIONS:
+            if getOption(conn, name) is None:
+                setOption(conn, name, value, otype)
+        conn.commit()
     else:
         report['tables'] = convertOldDb(db, new_db, schema_sql)
         conn = sqlite3.connect(new_db)
@@ -681,7 +686,8 @@ def cmdFixfiles(a):
             continue
         backup = os.path.join(files_dir, path.lstrip('/'))
         os.makedirs(os.path.dirname(backup), exist_ok=True)
-        shutil.copy2(path, backup)
+        if not os.path.exists(backup):      # 只保留迁移前的原件
+            shutil.copy2(path, backup)
         st = os.stat(path)
         with open(path, 'w', encoding='utf-8') as f:
             f.write(new)
@@ -698,6 +704,14 @@ def cmdFixfiles(a):
     return 0
 
 
+def firstEntries(entries):
+    '''同一路径可能被多个步骤记录: 以最早的一条(迁移前的状态)为准'''
+    first = {}
+    for item in entries:
+        first.setdefault(item['path'], item)
+    return list(first.values())
+
+
 def cmdRestore(a):
     manifest_path = os.path.join(a.backup, 'manifest.json')
     if not os.path.exists(manifest_path):
@@ -705,20 +719,9 @@ def cmdRestore(a):
         return 0
     with open(manifest_path) as f:
         manifest = json.load(f)
-    restored, failed = [], []
-    for item in reversed(manifest):
-        try:
-            if item.get('backup') and os.path.exists(item['backup']):
-                os.makedirs(os.path.dirname(item['path']), exist_ok=True)
-                shutil.copy2(item['backup'], item['path'])
-                restored.append(item['path'])
-            elif item.get('created'):
-                if os.path.lexists(item['path']):
-                    os.remove(item['path'])
-                restored.append(item['path'])
-        except OSError as e:
-            failed.append('%s: %s' % (item['path'], e))
-    out({'restored': restored, 'failed': failed})
+    entries = firstEntries(manifest)
+    failed = restoreEntries(entries)
+    out({'restored': [e['path'] for e in entries], 'failed': failed})
     return 1 if failed else 0
 
 
@@ -750,7 +753,9 @@ def backupFile(backup_dir, path, manifest):
     dst = os.path.join(files_dir, path.lstrip('/'))
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if os.path.exists(path):
-        shutil.copy2(path, dst)
+        # 同一文件在本次迁移中可能被多个步骤修改: 只保留第一次(迁移前)的原件
+        if not os.path.exists(dst):
+            shutil.copy2(path, dst)
         manifest.append({'path': path, 'backup': dst})
     else:
         manifest.append({'path': path, 'created': True})
@@ -873,38 +878,123 @@ def postCron(report, backup_dir, manifest):
     report['crontab_lines_to_review'] = other
 
 
-def postLua(report):
-    '''插件下发到 /www/server 并被 OpenResty 加载的 lua 代码, 用 pmpanel 的模板重新生成'''
+NGINX_BIN = SERVER_DIR + '/openresty/nginx/sbin/nginx'
+NGINX_CONF = SERVER_DIR + '/openresty/nginx/conf/nginx.conf'
+WEBSTATS_CONF = SERVER_DIR + '/web_conf/nginx/vhost/webstats.conf'
+# postLua 会改动的目录/文件: 改之前全部记入 manifest, 回滚或自检失败时可原样还原
+LUA_PATHS = [
+    SERVER_DIR + '/web_conf/nginx/lua',
+    SERVER_DIR + '/webstats/lua',
+    SERVER_DIR + '/op_waf/waf/lua',
+    WEBSTATS_CONF,
+]
+
+
+def luaFiles():
+    files = set()
+    for p in LUA_PATHS:
+        if os.path.isfile(p) and not os.path.islink(p):
+            files.add(p)
+        elif os.path.isdir(p):
+            for dirpath, _, names in os.walk(p):
+                for n in names:
+                    fp = os.path.join(dirpath, n)
+                    if os.path.isfile(fp) and not os.path.islink(fp):
+                        files.add(fp)
+    return files
+
+
+def webstatsOldFormat():
+    '''很早安装的 webstats: conf 里 include lua 文件, lua 文件本身是 log_by_lua_block{...} 指令'''
+    conf = readSmallText(WEBSTATS_CONF) or ''
+    if re.search(r'(?m)^\s*include\s+\S*webstats_log\.lua', conf):
+        return True
+    log_lua = readSmallText(SERVER_DIR + '/webstats/lua/webstats_log.lua') or ''
+    return log_lua.lstrip().startswith('log_by_lua_block')
+
+
+def nginxTest():
+    if not os.path.exists(NGINX_BIN):
+        return True, 'openresty not installed'
+    code, out = run([NGINX_BIN, '-t', '-c', NGINX_CONF])
+    return code == 0, out.strip()[-500:]
+
+
+def loadPluginModule(plugins, name):
     import importlib.util
+    spec = importlib.util.spec_from_file_location('pm_' + name, plugins + '/' + name + '/index.py')
+    mod = importlib.util.module_from_spec(spec)
+    cwd = os.getcwd()
+    sys.path.insert(0, plugins + '/' + name)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        os.chdir(cwd)
+    return mod
+
+
+def postLua(report, backup_dir, manifest):
+    '''插件下发到 /www/server 并被 OpenResty 加载的 lua 代码, 用 pmpanel 的模板重新生成。
+    改动前备份全部相关文件; 生成后 nginx -t 不通过则立即还原, 不让 OpenResty 配置停留在坏的状态'''
     import core.mw as mw
     res = {}
     plugins = mw.getPluginDir()
+    before = luaFiles()
+    start = len(manifest)
+    for f in sorted(before):
+        backupFile(backup_dir, f, manifest)
+
+    ok0, out0 = nginxTest()
+    res['nginx_before'] = 'ok' if ok0 else out0
+
     if os.path.isdir(SERVER_DIR + '/op_waf'):
         try:
-            spec = importlib.util.spec_from_file_location('pm_op_waf', plugins + '/op_waf/index.py')
-            mod = importlib.util.module_from_spec(spec)
-            cwd = os.getcwd()
-            sys.path.insert(0, plugins + '/op_waf')
-            spec.loader.exec_module(mod)
-            os.chdir(cwd)
-            mod.makeOpDstRunLua(True)
+            loadPluginModule(plugins, 'op_waf').makeOpDstRunLua(True)
             res['op_waf'] = 'regenerated'
         except Exception as e:
             res['op_waf'] = 'failed: %s' % e
     if os.path.isdir(SERVER_DIR + '/webstats'):
         try:
-            spec = importlib.util.spec_from_file_location('pm_webstats', plugins + '/webstats/index.py')
-            mod = importlib.util.module_from_spec(spec)
-            cwd = os.getcwd()
-            sys.path.insert(0, plugins + '/webstats')
-            spec.loader.exec_module(mod)
-            os.chdir(cwd)
+            enabled = os.path.exists(WEBSTATS_CONF)
+            old_format = webstatsOldFormat()
+            mod = loadPluginModule(plugins, 'webstats')
+            if old_format:
+                # 旧版生成的派生 lua 与新模板不兼容, 删掉由 pmpanel 按 config.json 重新生成
+                for fn in ('webstats_config.lua', 'webstats_sites.lua'):
+                    fp = SERVER_DIR + '/webstats/lua/' + fn
+                    if os.path.isfile(fp):
+                        os.remove(fp)
+            mod.initDreplace()
             for fl in ('webstats_common.lua', 'webstats_log.lua'):
                 mod.loadLuaFileReload(fl)
-            res['webstats'] = 'regenerated'
+            if hasattr(mod, 'loadDebugLogFile'):
+                mod.loadDebugLogFile()
+            if enabled:
+                mod.makeOpDstRunLua(True)
+                # conf 按当前模板整体重写(新格式: log_by_lua_file + 共享字典)
+                content = mw.readFile(mod.getPluginDir() + '/conf/webstats.conf')
+                mw.writeFile(WEBSTATS_CONF, mod.contentReplace(content))
+            elif os.path.exists(WEBSTATS_CONF):
+                os.remove(WEBSTATS_CONF)       # 原本未启用, initDreplace 不应顺带启用
+            res['webstats'] = 'regenerated' + (' (upgraded from old format)' if old_format else '')
         except Exception as e:
             res['webstats'] = 'failed: %s' % e
-    # 列出 OpenResty 会加载的全部 lua 入口文件, 便于核对
+
+    # 新建的文件也记入 manifest, 还原时删除
+    for f in sorted(luaFiles() - before):
+        manifest.append({'path': f, 'created': True})
+
+    ok, out = nginxTest()
+    if not ok:
+        restoreEntries(manifest[start:])
+        ok2, out2 = nginxTest()
+        res['nginx_after'] = out
+        res['restored'] = True
+        res['nginx_after_restore'] = 'ok' if ok2 else out2
+        report['lua'] = res
+        raise RuntimeError('OpenResty 配置检查未通过, 已还原插件 lua 文件: ' + out[-200:])
+    res['nginx_after'] = 'ok'
+
     lua_root = SERVER_DIR + '/web_conf/nginx/lua'
     entries = []
     if os.path.isdir(lua_root):
@@ -913,6 +1003,21 @@ def postLua(report):
                 entries.append(os.path.join(dirpath, fn)[len(lua_root) + 1:])
     res['lua_entries'] = sorted(entries)
     report['lua'] = res
+
+
+def restoreEntries(entries):
+    '''按 manifest 条目还原(同一路径以最早一条为准): 有备份的复制回去, 迁移中新建的删除'''
+    failed = []
+    for item in reversed(firstEntries(entries)):
+        try:
+            if item.get('backup') and os.path.exists(item['backup']):
+                os.makedirs(os.path.dirname(item['path']), exist_ok=True)
+                shutil.copy2(item['backup'], item['path'])
+            elif item.get('created') and os.path.lexists(item['path']):
+                os.remove(item['path'])
+        except OSError as e:
+            failed.append('%s: %s' % (item['path'], e))
+    return failed
 
 
 def postPassword(report, new_dir):
@@ -998,7 +1103,7 @@ def cmdPost(a):
     steps = [
         ('recrypt', lambda: postRecrypt(report, a.backup, manifest)),
         ('cron', lambda: postCron(report, a.backup, manifest)),
-        ('lua', lambda: postLua(report)),
+        ('lua', lambda: postLua(report, a.backup, manifest)),
         ('password', lambda: postPassword(report, a.new)),
         ('persistence', lambda: postPersistence(report)),
     ]
@@ -1015,7 +1120,136 @@ def cmdPost(a):
         json.dump(report, f, ensure_ascii=False, indent=1)
     os.chmod(path, 0o600)
     out(report)
+    # 2: 插件 lua 重建后 OpenResty 配置检查未通过(已还原), 需要回滚
+    if any(e.startswith('lua:') for e in errors):
+        return 2
     return 1 if errors else 0
+
+
+# ------------------------------- 进程与服务 ----------------------------------------
+
+def procInfo(pid):
+    try:
+        with open('/proc/%s/cmdline' % pid, 'rb') as f:
+            cmdline = f.read().replace(b'\x00', b' ').decode('utf-8', 'ignore').strip()
+        exe = os.readlink('/proc/%s/exe' % pid) if os.path.exists('/proc/%s/exe' % pid) else ''
+        cwd = os.readlink('/proc/%s/cwd' % pid) if os.path.exists('/proc/%s/cwd' % pid) else ''
+    except OSError:
+        return None
+    return cmdline, exe, cwd
+
+
+def inDir(path, base):
+    return path == base or path.startswith(base + '/')
+
+
+def usesOldPanel(cmdline, exe, cwd, old=OLD_PANEL):
+    return inDir(exe, old) or inDir(cwd, old) or (old + '/') in cmdline
+
+
+def isPanelProcess(cmdline, exe, cwd, old=OLD_PANEL):
+    '''旧面板自身的进程(gunicorn / panel_task.py), 停面板时只结束这些;
+    插件守护进程(supervisord、system_safe 等)虽然也用旧面板的 venv, 但要等换到新 venv 后再重启'''
+    if not usesOldPanel(cmdline, exe, cwd, old):
+        return False
+    return bool(re.search(r'(^|[\s/])(gunicorn|panel_task\.py)(\s|$)', cmdline) or ' app:app' in cmdline
+                or re.search(r'(^|[\s/])web/app\.py(\s|$)', cmdline))
+
+
+def oldPanelProcesses():
+    res = []
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit() or int(pid) in (os.getpid(), os.getppid()):
+            continue
+        info = procInfo(pid)
+        if info and usesOldPanel(*info):
+            res.append({'pid': int(pid), 'cmdline': info[0][:300], 'exe': info[1], 'cwd': info[2],
+                        'panel': isPanelProcess(*info)})
+    return res
+
+
+def cmdPanelPids(a):
+    print(' '.join(str(p['pid']) for p in oldPanelProcesses() if p['panel']))
+    return 0
+
+
+SERVICE_DIRS = ['/etc/systemd/system', '/lib/systemd/system', '/usr/lib/systemd/system']
+INIT_DIRS = ['/etc/init.d', '/etc/rc.d/init.d']
+
+
+def hasSystemd():
+    return os.path.isdir('/run/systemd/system') and shutil.which('systemctl') is not None
+
+
+def refsOldPanel(text):
+    return OLD_PANEL in text or re.search(r'\$\{?rootPath\}?/mdserver-web', text) is not None
+
+
+def cmdServices(a):
+    '''记录引用旧面板路径、迁移前正在运行的服务; 换到新 venv 后按这份清单重启'''
+    services = []
+    seen = set()
+    systemd = hasSystemd()
+    for d in SERVICE_DIRS:
+        if not os.path.isdir(d):
+            continue
+        for fn in sorted(os.listdir(d)):
+            if not fn.endswith('.service') or re.fullmatch(r'mw(-task)?\.service', fn) or fn in seen:
+                continue
+            t = readSmallText(os.path.join(d, fn))
+            if not t or not refsOldPanel(t):
+                continue
+            seen.add(fn)
+            name = fn[:-len('.service')]
+            active = systemd and run(['systemctl', 'is-active', '--quiet', name])[0] == 0
+            services.append({'name': name, 'kind': 'systemd', 'active': active})
+    for d in INIT_DIRS:
+        if not os.path.isdir(d):
+            continue
+        for fn in sorted(os.listdir(d)):
+            path = os.path.join(d, fn)
+            if fn in ('mw', 'pm') or fn + '.service' in seen or not os.path.isfile(path):
+                continue
+            t = readSmallText(path)
+            if not t or not refsOldPanel(t):
+                continue
+            seen.add(fn + '.service')
+            if systemd:
+                active = run(['systemctl', 'is-active', '--quiet', fn])[0] == 0
+            else:
+                active = run(['bash', path, 'status'])[0] == 0
+            services.append({'name': fn, 'kind': 'initd', 'path': path, 'active': active})
+    with open(a.out, 'w') as f:
+        json.dump(services, f, ensure_ascii=False, indent=1)
+    out(services)
+    return 0
+
+
+def cmdRestartServices(a):
+    '''按清单重启迁移前在运行的服务, 并确认已恢复运行'''
+    with open(a.file) as f:
+        services = json.load(f)
+    systemd = hasSystemd()
+    if systemd:
+        run(['systemctl', 'daemon-reload'])
+    res = {'ok': [], 'failed': []}
+    for svc in services:
+        if not svc.get('active'):
+            continue
+        name = svc['name']
+        if systemd:
+            run(['systemctl', 'reset-failed', name])
+            code, o = run(['systemctl', 'restart', name], timeout=120)
+            ok = code == 0 and run(['systemctl', 'is-active', '--quiet', name])[0] == 0
+            detail = '' if ok else run(['journalctl', '-u', name, '-n', '30', '--no-pager'])[1][-2000:]
+        else:
+            path = svc.get('path') or '/etc/init.d/' + name
+            code, o = run(['bash', path, 'restart'], timeout=120)
+            ok = code == 0
+            detail = '' if ok else o[-2000:]
+        (res['ok'] if ok else res['failed']).append({'name': name, 'detail': detail} if not ok else name)
+    out(res)
+    return 1 if res['failed'] else 0
 
 
 # ------------------------------- verify -------------------------------------------
@@ -1053,29 +1287,21 @@ def cmdVerify(a):
     leftovers += [p for p, (t, n) in scanFiles(dry=True) if OLD_PANEL in t]
     check('no_old_paths', not leftovers, ', '.join(leftovers[:20]))
 
-    procs = []
-    for pid in os.listdir('/proc'):
-        if not pid.isdigit():
-            continue
-        try:
-            exe = os.readlink('/proc/%s/exe' % pid)
-            cwd = os.readlink('/proc/%s/cwd' % pid)
-        except OSError:
-            continue
-        if OLD_PANEL in exe or (cwd == OLD_PANEL or cwd.startswith(OLD_PANEL + '/')):
-            procs.append(pid)
-    check('no_old_processes', not procs, ','.join(procs))
+    procs = ['%s %s' % (p['pid'], p['cmdline'][:120]) for p in oldPanelProcesses()]
+    check('no_old_processes', not procs, ' | '.join(procs))
 
     port = (readSmallText(os.path.join(a.new, 'data/port.pl')) or '').strip()
-    status = ''
+    status, seen = '', []
     if port.isdigit():
         for scheme in ('http', 'https'):
             code, o = run(['curl', '-sk', '-o', '/dev/null', '-m', '10', '-w', '%{http_code}',
                            '%s://127.0.0.1:%s/' % (scheme, port)], timeout=20)
             status = o.strip()
+            seen.append('%s=%s' % (scheme, status))
             if status[:1] in ('2', '3', '4') and status != '000':
                 break
-    check('panel_http', status[:1] in ('2', '3', '4') and status != '000', 'port %s -> %s' % (port, status))
+    check('panel_http', status[:1] in ('2', '3', '4') and status != '000',
+          'port %s -> %s (详见 %s/logs/panel_error.log)' % (port, ' '.join(seen), a.new))
 
     nginx = SERVER_DIR + '/openresty/nginx/sbin/nginx'
     if os.path.exists(nginx):
@@ -1093,6 +1319,9 @@ def main():
     s = sub.add_parser('fixfiles'); s.add_argument('--backup', required=True); s.add_argument('--dry-run', action='store_true')
     s = sub.add_parser('restore'); s.add_argument('--backup', required=True)
     s = sub.add_parser('post'); s.add_argument('--backup', required=True); s.add_argument('--new', default=NEW_PANEL)
+    s = sub.add_parser('panelpids'); s.add_argument('--old', default=OLD_PANEL)
+    s = sub.add_parser('services'); s.add_argument('--out', required=True)
+    s = sub.add_parser('restart-services'); s.add_argument('--file', required=True)
     s = sub.add_parser('verify'); s.add_argument('--new', default=NEW_PANEL); s.add_argument('--expect', required=True)
     a = p.parse_args()
     if a.cmd == 'post':
@@ -1101,7 +1330,8 @@ def main():
         os.chdir(web)
         sys.path.insert(0, web)
     return {'inspect': cmdInspect, 'convert': cmdConvert, 'fixfiles': cmdFixfiles, 'restore': cmdRestore,
-            'post': cmdPost, 'verify': cmdVerify}[a.cmd](a)
+            'post': cmdPost, 'verify': cmdVerify, 'panelpids': cmdPanelPids, 'services': cmdServices,
+            'restart-services': cmdRestartServices}[a.cmd](a)
 
 
 if __name__ == '__main__':

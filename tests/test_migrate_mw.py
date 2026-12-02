@@ -162,5 +162,60 @@ class RecryptTests(unittest.TestCase):
         self.assertIsNone(m.recrypt('garbage'))
 
 
+class ProcessAndBackupTests(unittest.TestCase):
+    def test_only_panel_processes_are_stopped(self):
+        old = '/www/server/mdserver-web'
+        panel = [
+            (old + '/bin/python3 ' + old + '/bin/gunicorn -c setting.py app:app', old + '/bin/python3', old + '/web'),
+            ('python3 panel_task.py', '/usr/bin/python3.13', old),
+        ]
+        daemons = [
+            (old + '/bin/python3 ' + old + '/bin/supervisord -c /www/server/supervisor/supervisor.conf',
+             old + '/bin/python3', '/'),
+            ('python3 plugins/system_safe/system_safe.py start', old + '/bin/python3', old),
+        ]
+        for p in panel:
+            self.assertTrue(m.isPanelProcess(*p), p)
+        for p in daemons:
+            self.assertFalse(m.isPanelProcess(*p), p)
+            self.assertTrue(m.usesOldPanel(*p), p)
+        self.assertFalse(m.usesOldPanel('/usr/sbin/nginx', '/usr/sbin/nginx', '/'))
+
+    def test_first_backup_wins_and_created_files_are_removed(self):
+        with tempfile.TemporaryDirectory() as t:
+            f = os.path.join(t, 'a.conf')
+            Path(f).write_text('original')
+            manifest = []
+            m.backupFile(os.path.join(t, 'bk'), f, manifest)
+            Path(f).write_text('changed once')
+            m.backupFile(os.path.join(t, 'bk'), f, manifest)      # 第二个步骤再次备份
+            Path(f).write_text('changed twice')
+            new = os.path.join(t, 'new.lua')
+            m.backupFile(os.path.join(t, 'bk'), new, manifest)    # 迁移前不存在
+            Path(new).write_text('x')
+            m.backupFile(os.path.join(t, 'bk'), new, manifest)
+            self.assertEqual(m.restoreEntries(manifest), [])
+            self.assertEqual(Path(f).read_text(), 'original')
+            self.assertFalse(os.path.exists(new))
+
+    def test_old_webstats_format_is_detected(self):
+        with tempfile.TemporaryDirectory() as t:
+            saved = (m.SERVER_DIR, m.WEBSTATS_CONF)
+            try:
+                m.SERVER_DIR = t
+                m.WEBSTATS_CONF = os.path.join(t, 'web_conf/nginx/vhost/webstats.conf')
+                os.makedirs(os.path.dirname(m.WEBSTATS_CONF))
+                os.makedirs(os.path.join(t, 'webstats/lua'))
+                Path(m.WEBSTATS_CONF).write_text('lua_need_request_body off;\ninclude %s/webstats/lua/webstats_log.lua;\n' % t)
+                self.assertTrue(m.webstatsOldFormat())
+                Path(m.WEBSTATS_CONF).write_text('log_by_lua_file %s/webstats/lua/webstats_log.lua;\n' % t)
+                Path(t, 'webstats/lua/webstats_log.lua').write_text('local x = 1\n')
+                self.assertFalse(m.webstatsOldFormat())
+                Path(t, 'webstats/lua/webstats_log.lua').write_text('log_by_lua_block {\n}\n')
+                self.assertTrue(m.webstatsOldFormat())
+            finally:
+                m.SERVER_DIR, m.WEBSTATS_CONF = saved
+
+
 if __name__ == '__main__':
     unittest.main()
