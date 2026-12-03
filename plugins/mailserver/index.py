@@ -50,7 +50,11 @@ def locked():
     # Keep the lock inode across uninstall/reinstall.
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = (ROOT / ".lock").open("a")
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise ValueError("邮件服务正在处理另一项操作，请稍候") from None
     return lock
 
 
@@ -137,21 +141,22 @@ def configure(args):
     store(ROOT / "settings.json", json.dumps({"host": host, "local": local}))
 
 
+def validate_certificate(certificate, host=None):
+    run("openssl", "x509", "-in", str(certificate), "-noout", "-checkend", "0")
+    if host:
+        result = run("openssl", "x509", "-in", str(certificate), "-noout", "-checkhost", host)
+        if "does match" not in result.stdout:
+            raise ValueError("证书与邮件主机名不匹配")
+
+
 def check_certificate(host):
     certificate = ROOT / "config" / "pmpanel-tls" / "certificate.pem"
     if not certificate.is_file():
-        raise ValueError("对外开放前请先保存主机名对应的 TLS 证书")
-    run("openssl", "x509", "-in", str(certificate), "-noout", "-checkend", "0")
-    result = run("openssl", "x509", "-in", str(certificate), "-noout", "-checkhost", host)
-    if "does match" not in result.stdout:
-        raise ValueError("证书与邮件主机名不匹配")
+        raise ValueError("对外开放前请先为邮件主机名配置 TLS 证书")
+    validate_certificate(certificate, host)
 
 
-def tls(args):
-    if active():
-        raise ValueError("请先停止邮件服务，再更新证书")
-    # Validate both PEMs before making them available to Docker Mailserver.
-    cert, key = args.get("certificate", ""), args.get("key", "")
+def install_certificate(cert, key, host=None):
     if len(cert) > 50000 or len(key) > 20000 or "PRIVATE KEY-----" not in key:
         raise ValueError("请输入 PEM 证书链与未加密私钥")
     root = ROOT / "config"
@@ -159,19 +164,82 @@ def tls(args):
         path = Path(temp)
         store(path / "cert", cert.strip() + "\n")
         store(path / "key", key.strip() + "\n")
+        validate_certificate(path / "cert", host)
         public_key = run("openssl", "pkey", "-in", str(path / "key"), "-passin", "pass:", "-pubout").stdout
-        certificate_key = run("openssl", "x509", "-in", str(path / "cert"), "-pubkey", "-noout", "-checkend", "0").stdout
-        if public_key.strip() not in certificate_key:
+        certificate_key = run("openssl", "x509", "-in", str(path / "cert"), "-pubkey", "-noout").stdout
+        if public_key.strip() != certificate_key.strip():
             raise ValueError("证书私钥不匹配")
-        current = settings()
-        if current and not current["local"]:
-            result = run("openssl", "x509", "-in", str(path / "cert"), "-noout", "-checkhost", current["host"])
-            if "does match" not in result.stdout:
-                raise ValueError("证书与邮件主机名不匹配")
         target = root / "pmpanel-tls"
         target.mkdir(mode=0o700, exist_ok=True)
         store(target / "certificate.pem", cert.strip() + "\n")
         store(target / "key.pem", key.strip() + "\n")
+
+
+def tls(args):
+    if active():
+        raise ValueError("请先停止邮件服务，再手动导入证书")
+    current = settings()
+    host = current.get("host") if current and not current["local"] else None
+    install_certificate(args.get("certificate", ""), args.get("key", ""), host)
+
+
+def certificate_info():
+    certificate = ROOT / "config" / "pmpanel-tls" / "certificate.pem"
+    if not certificate.is_file():
+        return ""
+    return run("openssl", "x509", "-in", str(certificate), "-noout", "-enddate", "-ext",
+               "subjectAltName", check=False).stdout.strip()
+
+
+def mail_acme(args, renew):
+    # Reuse the panel's ACME executable and challenge configuration, with a
+    # separate certificate/account directory to avoid replacing site certificates.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "web"))
+    from core import mw
+    from utils import site_acme
+    import thisdb
+
+    host = domain(args.get("host", ""))
+    current = settings()
+    if current and not current["local"] and current["host"] != host:
+        raise ValueError("证书主机名必须与当前对外服务的邮件主机名一致")
+    home = Path(mw.getAcmeDir())
+    if not (home / "acme.sh").is_file():
+        raise ValueError("找不到面板的 acme.sh，请先安装 ACME 客户端")
+    state = ROOT / "acme"
+    state.mkdir(mode=0o700, exist_ok=True)
+    source = state / (host + "_ecc")
+    command = ["--config-home", str(state), "--cert-home", str(state),
+               "--server", "letsencrypt", "-d", host]
+    with site_acme.request_lock(home):
+        if renew:
+            if not (source / (host + ".conf")).is_file():
+                raise ValueError("没有该主机名的 ACME 记录，请先点击申请证书")
+            command += ["--renew", "--ecc"]
+        else:
+            command += ["--issue", "--keylength", "ec-256"]
+            bindings = mw.M("domain").where("name=? AND port=?", (host, 80)).field("pid").select()
+            if bindings:
+                from utils.site import sites
+                site = thisdb.getSitesById(bindings[0]["pid"])
+                if not site:
+                    raise ValueError("找不到绑定邮件主机名的网站")
+                command += ["--webroot", sites.instance().prepareAcmeChallenge(site["name"])]
+            else:
+                if not shutil.which("socat"):
+                    raise ValueError("独立 HTTP 验证需要 socat，或将邮件主机名绑定到面板的 HTTP 网站")
+                command += ["--standalone"]
+        code = site_acme.run_acme(home, ROOT / "acme.log", command)
+    if code not in (0, 2) or not (source / "fullchain.cer").is_file() or not (source / (host + ".key")).is_file():
+        raise ValueError("ACME 验证失败，请检查公网 DNS 与 TCP 80。日志位于 " + str(ROOT / "acme.log"))
+    cert = (source / "fullchain.cer").read_text(encoding="ascii")
+    key = (source / (host + ".key")).read_text(encoding="ascii")
+    destination = ROOT / "config" / "pmpanel-tls" / "certificate.pem"
+    if not destination.is_file() or destination.read_text(encoding="ascii") != cert.strip() + "\n":
+        install_certificate(cert, key, host)
+        if current and not current["local"] and active():
+            docker("restart", NAME, timeout=60)
+    return {"skipped": code == 2, "certificate": certificate_info()}
 
 
 def domains():
@@ -488,14 +556,16 @@ def messages(args):
 def overview():
     row = container()
     state = row["State"] if row else {}
-    return {"settings": settings(), "running": state.get("Running", False),
+    return {"settings": settings(), "certificate": certificate_info(), "running": state.get("Running", False),
             "health": (state.get("Health") or {}).get("Status"), "exists": bool(row),
+            "smtp_ports": TEST_PORTS if settings().get("local", True) else {port: port for port in MAIL_PORTS},
             "domains": domains(), "accounts": list_accounts(), "aliases": aliases()}
 
 
 ACTIONS = {
     "overview": lambda _args: overview(),
-    "configure": configure, "tls": tls, "domain_add": add_domain, "domain_delete": delete_domain,
+    "configure": configure, "tls": tls,
+    "tls_issue": lambda args: mail_acme(args, False), "tls_renew": lambda args: mail_acme(args, True), "domain_add": add_domain, "domain_delete": delete_domain,
     "account": change_account, "quota": quota,
     "alias": change_alias, "records": domain_records, "dkim": dkim, "diagnostic": diagnostic,
     "start": lambda _args: start(), "stop": lambda _args: stop(), "remove": lambda _args: remove(),
@@ -530,7 +600,7 @@ if __name__ == "__main__":
             print(json.dumps({"status": True, "data": dispatch(request)}, ensure_ascii=False))
         else:
             sys.exit(2)
-    except (ValueError, OSError, TypeError, subprocess.TimeoutExpired) as error:
+    except (ValueError, OSError, TypeError, RuntimeError, subprocess.TimeoutExpired) as error:
         if sys.argv[1:] == ["panel"]:
             print(json.dumps({"status": False, "msg": str(error)[:1000]}, ensure_ascii=False))
         else:

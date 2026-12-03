@@ -209,7 +209,10 @@ def mailserver():
     try:
         result = subprocess.run(
             [sys.executable, script, 'panel'], input=json.dumps(payload),
-            text=True, capture_output=True, timeout=120, check=True,
+            cwd=mw.getPanelDir() + '/web',
+            text=True, capture_output=True,
+            timeout=510 if payload.get("action") in ("tls_issue", "tls_renew") else 120,
+            check=True,
         )
         response = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):

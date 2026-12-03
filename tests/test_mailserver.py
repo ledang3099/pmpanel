@@ -1,6 +1,8 @@
+from contextlib import nullcontext
 import importlib.util
 from pathlib import Path
 import tempfile
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -75,6 +77,43 @@ class MailServerTests(unittest.TestCase):
         self.assertEqual(result["total"], 1)
         detail = self.call("messages", address="recipient@example.test", id=result["rows"][0]["id"])
         self.assertEqual(detail["body"], "hello\n")
+
+    def test_mail_acme_issue_and_skip_renewal(self):
+        host = "mail.example.test"
+        home = mail.ROOT / "client"
+        home.mkdir()
+        (home / "acme.sh").touch()
+        source = mail.ROOT / "acme" / (host + "_ecc")
+        source.mkdir(parents=True)
+        (source / "fullchain.cer").write_text("fixture certificate")
+        (source / (host + ".key")).write_text("fixture key")
+        (source / (host + ".conf")).touch()
+        fake_db = SimpleNamespace(where=lambda *_: fake_db, field=lambda *_: fake_db, select=lambda: [])
+        client = SimpleNamespace(request_lock=lambda _: nullcontext(), run_acme=lambda *_: 0)
+        modules = {"core": SimpleNamespace(mw=SimpleNamespace(getAcmeDir=lambda: str(home), M=lambda _: fake_db)),
+                   "utils": SimpleNamespace(site_acme=client), "thisdb": SimpleNamespace()}
+        with patch.dict(sys.modules, modules), patch.object(sys, "path", list(sys.path)), \
+                patch.object(mail.shutil, "which", return_value="/usr/bin/socat"), \
+                patch.object(mail, "install_certificate") as install, \
+                patch.object(client, "run_acme", return_value=0) as execute:
+            result = self.call("tls_issue", host=host)
+            self.assertFalse(result["skipped"])
+            command = execute.call_args.args[2]
+            self.assertIn("--standalone", command)
+            self.assertIn("--config-home", command)
+            install.assert_called_once_with("fixture certificate", "fixture key", host)
+            destination = mail.ROOT / "config" / "pmpanel-tls"
+            destination.mkdir()
+            (destination / "certificate.pem").write_text("fixture certificate\n")
+            execute.return_value = 2
+            with patch.object(mail, "certificate_info", return_value="expiry"):
+                self.assertEqual(self.call("tls_renew", host=host), {"skipped": True, "certificate": "expiry"})
+            self.assertIn("--renew", execute.call_args.args[2])
+            install.assert_called_once()
+            execute.return_value = 1
+            with self.assertRaisesRegex(ValueError, "ACME 验证失败"):
+                self.call("tls_renew", host=host)
+            self.assertEqual((destination / "certificate.pem").read_text(), "fixture certificate\n")
 
     def test_delivery_outcomes(self):
         log = (

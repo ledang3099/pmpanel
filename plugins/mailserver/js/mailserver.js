@@ -116,12 +116,68 @@ function pmMailServer(root) {
         showDelivery('logs');
     };
 
+    render.guide = function () {
+        body.html('<h4>将网站接入发信服务</h4><ol>' +
+            '<li>在「域名与 DNS」添加发件地址 @ 后面的域名。例如发件地址是 noreply@123.com，邮件域名填 123.com。</li>' +
+            '<li>在「邮箱与转发」创建 noreply@123.com。网站 SMTP 认证使用这个完整邮箱和邮箱密码。</li>' +
+            '<li>在「服务设置」填邮件主机名，例如 ceshi.123.com。把该名称的 DNS A/AAAA 指向邮件服务器，申请 TLS 证书后保存设置。</li>' +
+            '<li>对外提供服务时关闭「仅本机测试」。启动服务后，从「SMTP 配置」复制参数到网站后台。</li>' +
+            '<li>先发一封测试邮件，在「投递与日志」查看对端接受、延迟或退信。公网发送需允许服务器出站 TCP 25，并设置 SPF、DKIM、DMARC 与 PTR；如需接收公网邮件，再配置 MX 和入站 TCP 25。</li>' +
+            '</ol><p>仅本机测试模式使用回环地址和测试证书。应用进程需要与邮件服务的宿主机共享本机网络，并信任测试证书。</p>');
+    };
+
+    render.smtp = function () {
+        if (!state.settings.host) {
+            body.text('请先在「服务设置」保存邮件主机名。');
+            return;
+        }
+        body.html('<label>发件邮箱 <select class="bt-input-text mr5" name="smtp_account">' +
+            optionList(state.accounts.filter(function (x) { return !x.disabled; }).map(function (x) { return x.address; })) +
+            '</select></label> <label>加密方式 <select class="bt-input-text mr5" name="smtp_mode">' +
+            '<option value="465">SSL/TLS</option><option value="587">STARTTLS</option></select></label> ' +
+            '<button ' + btn + ' data-mail-action="smtp_copy">复制配置</button>' +
+            '<p class="mt10">' + (state.settings.local ? '仅本机测试 · 客户端需信任测试证书' : '用于网站后台或邮件客户端') +
+            (state.running ? '' : ' · 服务尚未启动') + '</p><pre class="mail-smtp-values"></pre>');
+        showSmtp();
+    };
+
+    function showSmtp() {
+        var email = value('smtp_account');
+        var mode = value('smtp_mode');
+        var host = state.settings.local ? '127.0.0.1' : state.settings.host;
+        body.find('.mail-smtp-values').text([
+            'SMTP 主机: ' + host,
+            '端口: ' + state.smtp_ports[mode],
+            '加密方式: ' + (mode === '465' ? 'SSL/TLS' : 'STARTTLS'),
+            'SMTP 认证: 开启',
+            '用户名: ' + (email || '请先创建邮箱'),
+            '密码: 创建邮箱时设置的密码',
+            '发件人地址: ' + (email || '请先创建邮箱')
+        ].join('\n'));
+    }
+
+    function copySmtp() {
+        var content = $('<textarea readonly>').val(body.find('.mail-smtp-values').text()).appendTo(body);
+        content[0].select();
+        if (document.execCommand('copy')) {
+            content.remove();
+            layer.msg('已复制配置', {icon: 1});
+        } else {
+            content.attr('rows', 8).attr('cols', 52);
+            layer.msg('请手动复制已选中的配置');
+        }
+    }
+
     render.settings = function () {
         body.html('<form data-mail-form="settings"><label>邮件主机名 <input ' + input + ' name="host" required value="' +
             esc(state.settings.host) + '" placeholder="mail.example.com"></label> ' +
             '<label><input type="checkbox" name="local" ' + (state.settings.local !== false ? 'checked' : '') +
             '> 仅本机测试</label> <button ' + primary + '>保存设置</button></form>' +
-            '<h4 class="mt10">TLS 证书</h4><p>对外启用前请保存受信任的证书链和对应私钥。</p>' +
+             '<h4 class="mt10">TLS 证书</h4><pre class="mail-certificate">' + esc(state.certificate || '未配置公开 TLS 证书') + '</pre>' +
+            '<p>申请和续期使用 Let’s Encrypt，邮件主机名需解析到本机，公网 TCP 80 需可访问。已有 Web 服务时，先把该主机名绑定到使用 HTTP 的面板网站。</p>' +
+            '<button type="button" ' + primary + ' data-mail-action="tls_issue">申请 TLS 证书</button> ' +
+            '<button type="button" ' + btn + ' data-mail-action="tls_renew">续期证书</button>' +
+            '<p class="mt10 mail-certificate-result" aria-live="polite"></p><h4>手动导入</h4>' +
             '<form data-mail-form="tls"><label>证书链<br><textarea name="certificate" rows="4" cols="48" required></textarea></label><br>' +
             '<label>私钥<br><textarea name="key" rows="4" cols="48" required autocomplete="off"></textarea></label><br>' +
             '<button ' + primary + '>保存证书</button></form>');
@@ -185,7 +241,7 @@ function pmMailServer(root) {
         $(this).addClass('bgw');
         tab = $(this).data('mail-tab');
         refresh();
-    }).on('submit', '[data-mail-form]', function (event) {
+    }).on('change', '[name=smtp_account], [name=smtp_mode]', showSmtp).on('submit', '[data-mail-form]', function (event) {
         event.preventDefault();
         var form = $(this).data('mail-form');
         if (form === 'domain') update('domain_add', { domain: value('domain') });
@@ -216,6 +272,21 @@ function pmMailServer(root) {
         var action = $(this).data('mail-action');
         var address = $(this).attr('data-address');
         var domain = $(this).attr('data-domain');
+        if (action === 'smtp_copy') copySmtp();
+        if (action === 'tls_issue' || action === 'tls_renew') {
+            var host = value('host').trim();
+            if (!host) { layer.msg('请填写邮件主机名'); return; }
+            var buttons = body.find('[data-mail-action="tls_issue"], [data-mail-action="tls_renew"]').prop('disabled', true);
+            body.find('.mail-certificate-result').text('正在进行 ACME 验证，请稍候…');
+            request(action, {host: host}, function (data) {
+                body.find('.mail-certificate').text(data.certificate);
+                body.find('.mail-certificate-result').text(data.skipped ? '证书尚未到续期时间，继续使用现有有效证书。' : '证书已保存。');
+            }, generation).always(function () {
+                buttons.prop('disabled', false);
+                var status = body.find('.mail-certificate-result');
+                if (status.text() === '正在进行 ACME 验证，请稍候…') status.text('');
+            });
+        }
         if (action === 'refresh') refresh();
         if (action === 'start' || action === 'stop') update(action);
         if (action === 'remove') layer.confirm('移除容器并保留邮件与配置？', function (i) { layer.close(i); update(action); });
