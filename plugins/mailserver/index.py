@@ -433,6 +433,23 @@ def queue():
     return [json.loads(row) for row in output.splitlines()[:250]]
 
 
+def ip_reputation(args):
+    ip = args.get("ip", "").strip()
+    if not ip:
+        try:
+            ip = run("curl", "--fail", "--silent", "--show-error", "--noproxy", "*",
+                     "--max-time", "6", "--max-filesize", "128", "https://ifconfig.me/ip", timeout=8).stdout.strip()
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            raise ValueError("无法识别本机公网 IP，请手动填写邮件的出站 IP") from None
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        raise ValueError("请输入有效的公网 IPv4 或 IPv6 地址") from None
+    if not address.is_global or address.is_multicast or getattr(address, "scope_id", None):
+        raise ValueError("请输入有效的公网 IPv4 或 IPv6 地址")
+    return {"ip": str(address)}
+
+
 def diagnostic(args):
     value = domain(args.get("domain", ""))
     config = settings()
@@ -568,6 +585,7 @@ ACTIONS = {
     "tls_issue": lambda args: mail_acme(args, False), "tls_renew": lambda args: mail_acme(args, True), "domain_add": add_domain, "domain_delete": delete_domain,
     "account": change_account, "quota": quota,
     "alias": change_alias, "records": domain_records, "dkim": dkim, "diagnostic": diagnostic,
+    "ip_reputation": ip_reputation,
     "start": lambda _args: start(), "stop": lambda _args: stop(), "remove": lambda _args: remove(),
     "logs": log_data, "queue": lambda _args: queue(), "messages": messages, "send": send_message,
 }

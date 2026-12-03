@@ -115,6 +115,17 @@ class MailServerTests(unittest.TestCase):
                 self.call("tls_renew", host=host)
             self.assertEqual((destination / "certificate.pem").read_text(), "fixture certificate\n")
 
+    def test_ip_reputation_uses_host_egress_or_public_override(self):
+        with patch.object(mail, "run", return_value=SimpleNamespace(stdout="1.1.1.1\n")) as fetch:
+            self.assertEqual(self.call("ip_reputation"), {"ip": "1.1.1.1"})
+            self.assertEqual(fetch.call_args.args[-1], "https://ifconfig.me/ip")
+            self.assertEqual(self.call("ip_reputation", ip="2606:4700:4700::1111"),
+                             {"ip": "2606:4700:4700::1111"})
+            for invalid in ("192.168.1.1", "127.0.0.1", "224.0.0.1", "not-an-ip"):
+                with self.assertRaises(ValueError):
+                    self.call("ip_reputation", ip=invalid)
+            self.assertEqual(fetch.call_count, 1)
+
     def test_delivery_outcomes(self):
         log = (
             "2026-12-01T01:00:00Z postfix/lmtp[10]: status=sent (saved)\n"

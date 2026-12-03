@@ -168,6 +168,41 @@ function pmMailServer(root) {
         }
     }
 
+    render.reputation = function () {
+        body.html('<h4>发信 IP 黑名单检测</h4>' +
+            '<form data-mail-form="reputation"><label>公网 IP <input ' + input + ' name="reputation_ip" ' +
+            'maxlength="45" placeholder="留空时识别本机公网 IP"></label> ' +
+            '<button ' + primary + '>去 MXToolbox 检测</button></form>' +
+            '<p class="mt10">留空会查询此服务器的公网出口。如果 SMTP 使用中继或独立出站 IP，请填写实际投递 IP。</p>' +
+            '<p class="mail-reputation-report" aria-live="polite"></p>' +
+            '<a href="https://mxtoolbox.com/blacklists.aspx" target="_blank" rel="noopener noreferrer">打开 MXToolbox 黑名单查询首页</a>');
+    };
+
+    function checkReputation(form) {
+        var button = $(form).find('button').prop('disabled', true);
+        var report = body.find('.mail-reputation-report');
+        report.text('正在确认查询地址…');
+        // Reserve the tab during the user gesture so popup blockers permit it.
+        var popup = window.open('about:blank', '_blank');
+        if (popup) popup.opener = null;
+        var opened = false;
+        request('ip_reputation', {ip: value('reputation_ip')}, function (data) {
+            var url = 'https://mxtoolbox.com/SuperTool.aspx?action=' +
+                encodeURIComponent('blacklist:' + data.ip) + '&run=toolpage';
+            body.find('[name=reputation_ip]').val(data.ip);
+            report.empty().append($('<a>').attr({ href: url, target: '_blank', rel: 'noopener noreferrer' })
+                .text('查看 ' + data.ip + ' 的黑名单报告'));
+            if (popup && !popup.closed) {
+                popup.location.replace(url);
+                opened = true;
+            }
+        }, generation).always(function () {
+            if (!opened && popup && !popup.closed) popup.close();
+            if (report.text() === '正在确认查询地址…') report.empty();
+            button.prop('disabled', false);
+        });
+    }
+
     render.settings = function () {
         body.html('<form data-mail-form="settings"><label>邮件主机名 <input ' + input + ' name="host" required value="' +
             esc(state.settings.host) + '" placeholder="mail.example.com"></label> ' +
@@ -244,6 +279,7 @@ function pmMailServer(root) {
     }).on('change', '[name=smtp_account], [name=smtp_mode]', showSmtp).on('submit', '[data-mail-form]', function (event) {
         event.preventDefault();
         var form = $(this).data('mail-form');
+        if (form === 'reputation') checkReputation(this);
         if (form === 'domain') update('domain_add', { domain: value('domain') });
         if (form === 'account') update('account', { operation: 'add', address: value('address'), password: value('password') });
         if (form === 'alias') update('alias', { source: value('source'), target: value('target') });
