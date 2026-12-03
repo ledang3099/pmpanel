@@ -8,6 +8,8 @@
 
 import os
 import json
+import subprocess
+import sys
 
 from flask import Blueprint, render_template
 from flask import request
@@ -192,6 +194,27 @@ def setting():
         return ''
     html = mw.getPluginDir() + '/' + name + '/index.html'
     return mw.readFile(html)
+
+
+@blueprint.post('/mailserver')
+@panel_login_required
+def mailserver():
+    # Pass passwords and private keys on stdin, outside argv and plugin debug logs.
+    if request.content_length is None or request.content_length > 100000:
+        return mw.returnData(False, '邮件请求过大')
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return mw.returnData(False, '请求格式错误')
+    script = os.path.join(mw.getPluginDir(), 'mailserver', 'index.py')
+    try:
+        result = subprocess.run(
+            [sys.executable, script, 'panel'], input=json.dumps(payload),
+            text=True, capture_output=True, timeout=120, check=True,
+        )
+        response = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return mw.returnData(False, '邮件服务操作失败，请检查服务状态')
+    return response, 200, {'Cache-Control': 'no-store'}
 
 
 # 插件统一回调入口API
