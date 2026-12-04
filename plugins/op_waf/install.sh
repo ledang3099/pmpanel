@@ -10,7 +10,11 @@ if [[ -x "$panel/bin/python3" ]]; then python="$panel/bin/python3"; fi
 
 case "${1:-}" in
     install|upgrade)
-        [[ "${2:-}" == 1.0 && $(uname -s) == Linux ]]
+        [[ $(uname -s) == Linux ]]
+        if [[ "${2:-}" != 1.0 && !( "$1" == upgrade && "${2:-}" == 0.4.1 ) ]]; then
+            echo '不支持的 OP 防火墙版本' >&2
+            exit 1
+        fi
         command -v cc >/dev/null || { echo '请先安装 C 编译器' >&2; exit 1; }
         mkdir -p "$runtime"
         chmod 755 "$runtime"

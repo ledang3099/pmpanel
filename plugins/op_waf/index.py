@@ -249,6 +249,9 @@ def events(args, clear=False):
 
 
 def dispatch(function, args):
+    if function == "upgrade_check":
+        old_release = version.is_file() and version.read_text(encoding="utf-8").strip() == "0.4.1"
+        return mw.returnJson(old_release, "ok", "1.0" if old_release else "")
     if function == "status":
         return "start" if installed() else "stop"
     if function == "install_pre_inspection":

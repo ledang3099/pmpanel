@@ -24,6 +24,7 @@
     "type": "其他插件",
     "ps": "按站点观察与拦截、限速、规则例外和审计日志",
     "install_pre_inspection": true,
+    "upgrade": true,
     "shell": "install.sh",
     "checks": "server/op_waf/version.pl",
     "path": "server/op_waf",
