@@ -3,7 +3,7 @@
     "ps": "自建 SMTP/IMAP 邮件服务器，管理邮箱、DNS、投递队列与日志",
     "name": "mailserver",
     "title": "邮件服务器",
-    "versions": ["17.0.0"],
+    "versions": ["1.0"],
     "shell": "install.sh",
     "tip": "soft",
     "checks": "server/mailserver/version.pl",

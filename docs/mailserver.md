@@ -1,6 +1,6 @@
 # 自建邮件服务器
 
-在 **软件管理 → 邮件服务器** 安装插件。服务使用固定镜像摘要的 Docker Mailserver 17.0.0，由 Postfix、Dovecot 和 Rspamd 提供 SMTP、IMAP 和邮件过滤。需要 Linux、可用的本机 Docker 服务和 OpenSSL。安装插件只下载镜像，邮件服务由管理员在插件概览中启动。
+在 **软件管理 → 邮件服务器** 安装邮件服务器插件 1.0。服务使用固定镜像摘要的 Docker Mailserver 17.0.0，由 Postfix、Dovecot 和 Rspamd 提供 SMTP、IMAP 和邮件过滤。需要 Linux、可用的本机 Docker 服务和 OpenSSL。安装插件只下载镜像，邮件服务由管理员在插件概览中启动。
 
 ## 配置
 

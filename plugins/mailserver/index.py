@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "17.0.0"
+VERSION = "1.0"
 IMAGE = "ghcr.io/docker-mailserver/docker-mailserver@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2"
 NAME = "pmpanel-mailserver"
 ROOT = Path(__file__).resolve().parents[3] / "mailserver"
