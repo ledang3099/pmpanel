@@ -39,7 +39,7 @@ wsPost('get_global_conf', '' ,{}, function(rdata){
 			<div class="ws_title">监控配置:</div>\
 			<div class="ws_content" style="width:570px;">\
 				<div class="tab-nav">\
-					<span data-type="cdn_headers" class="on">CDN headers</span>\
+					<span data-type="cdn_headers" class="on">旧版 CDN headers（客户端 IP 以 OpenResty 可信代理配置为准）</span>\
 					<span data-type="exclude_extension">排除扩展</span>\
 					<span data-type="exclude_status">排除响应状态</span>\
 					<span data-type="exclude_url">排除路径</span>\

@@ -189,6 +189,26 @@ function wsOverviewRequest(page){
         var list = '';
         var data = rdata.data.data;
         var statData = rdata.data.stat_list;
+        var details = rdata.data.details;
+        if (details) {
+            var out = $('#ws_access_details').empty();
+            $('<p>').text('已保留访问明细 ' + details.logged + ' 条 · 区间独立 IP ' + details.unique_ip +
+                ' · 区间估算 UV ' + details.estimated_uv + ' · 4xx ' + (details.http4xx || 0) +
+                ' · 5xx ' + (details.http5xx || 0) + ' · 平均耗时 ' +
+                (details.avg_ms == null ? '—' : details.avg_ms + ' ms') +
+                ' · 近 60 秒 QPS ' + (details.recent_qps || 0)).appendTo(out);
+            [['top_paths', 'URL 排行'], ['top_sources', '来源排行']].forEach(function (group) {
+                var section = $('<details>').appendTo(out);
+                $('<summary>').text(group[1]).appendTo(section);
+                var table = $('<table class="table table-hover">').appendTo(section);
+                $('<tr>').append($('<th>').text(group[1]), $('<th>').text('请求'), $('<th>').text('流量')).appendTo(table);
+                details[group[0]].forEach(function (row) {
+                    $('<tr>').append($('<td>').text(row.value), $('<td>').text(row.requests),
+                        $('<td>').text(toSize(row.bytes))).appendTo(table);
+                });
+            });
+        }
+
 
         // console.log(statData, data);
 
@@ -464,6 +484,7 @@ var html = '<div>\
                         </div>\
                     </div>\
                 </div>\
+                <div id="ws_access_details" class="mt10"></div>\
                 <!-- stat --->\
                 <div class="overview_list" style="padding-top:10px;">\
                     <div class="overview_box">\
@@ -471,11 +492,11 @@ var html = '<div>\
                         <p class="ov_num">0</p>\
                     </div>\
                     <div class="overview_box">\
-                        <p class="ov_title">访客量(UV)<i class="tips" data-toggle="tooltip" data-placement="top" title="访问您网站的上网电脑数量（以cookie为依据），此指标衡量独立访客数量情况。">?</i></p>\
+                        <p class="ov_title">访客量(UV)<i class="tips" data-toggle="tooltip" data-placement="top" title="按 IP 和 User-Agent 估算单日访客，跨日为各天之和。区间去重见上方明细。">?</i></p>\
                         <p class="ov_num">0</p>\
                     </div>\
                     <div class="overview_box">\
-                        <p class="ov_title">IP数<i class="tips" data-toggle="tooltip" data-placement="top" title="当前时间段内您网站的独立访问ip数。">?</i></p>\
+                        <p class="ov_title">IP数<i class="tips" data-toggle="tooltip" data-placement="top" title="按日去重，跨日为累计。所选区间的独立 IP 见上方明细。">?</i></p>\
                         <p class="ov_num">0</p>\
                     </div>\
                     <div class="overview_box">\
@@ -2021,12 +2042,12 @@ function wsTableErrorLogRequest(page){
             for(i in data){
                 list += '<tr>';
                 list += '<td>' + getLocalTime(data[i]['time'])+'</td>';
-                list += '<td><span class="overflow_hide" style="width:100px;">' + data[i]['domain'] +'</span></td>';
-                list += '<td><span class="overflow_hide" style="width:100px;">' + data[i]['ip'] +'</span></td>';
+                list += '<td><span class="overflow_hide" style="width:100px;">' + pmEsc(data[i]['domain']) +'</span></td>';
+                list += '<td><span class="overflow_hide" style="width:100px;">' + pmEsc(data[i]['ip']) +'</span></td>';
                 list += '<td>' + toSize(data[i]['body_length']) +'</td>';
                 list += '<td>' + toSecond(data[i]['request_time']) +'</td>';
-                list += '<td><span class="overflow_hide" style="width:130px;">' + data[i]['uri'] +'</span></td>';
-                list += '<td><span class="overflow_hide" style="width:60px;">' + data[i]['status_code']+'/' + data[i]['method'] +'</span></td>';
+                list += '<td><span class="overflow_hide" style="width:130px;">' + pmEsc(data[i]['uri']) +'</span></td>';
+                list += '<td><span class="overflow_hide" style="width:60px;">' + data[i]['status_code']+'/' + pmEsc(data[i]['method']) +'</span></td>';
                 list += '<td><a data-id="'+i+'" href="javascript:;" class="btlink details" title="详情">详情</a></td>';
                 list += '</tr>';
             }
@@ -2058,8 +2079,8 @@ function wsTableErrorLogRequest(page){
             var index = $(this).attr('data-id');
             var res = data[index];
 
-            var url = res.scheme+"://"+res.domain+res.uri;
-            var url_html = "<a class='btlink' href='"+url+"' target='_blank'>"+url+"</a>";
+            var url = (res.scheme === "https" ? "https" : "http") + "://" + res.domain + res.uri;
+            var url_html = "<a class='btlink' href='"+pmEsc(url)+"' target='_blank'>"+pmEsc(url)+"</a>";
             layer.open({
                 type: 1,
                 title: "【"+res.domain + "】详情信息",
@@ -2069,11 +2090,11 @@ function wsTableErrorLogRequest(page){
                 content: '<div class="pd15 lib-box">\
                     <div style="height:80px;"><table class="table" style="border:#ddd 1px solid; margin-bottom:10px">\
                     <tbody class="site_details_tbody">\
-                        <tr><th>时间</th><td>' + getLocalTime(res.time) + '</td><th>真实IP</th><td><span class="overflow_hide detail_ip" style="width:100px;">' + res.ip + '</span></td><th>客户端端口</th><td>'+(res.client_port>0 && res.client_port != ''?res.client_port:'')+'</td></tr>\
-                        <tr><th>类型</th><td>' + res.method + '</td><th>状态</th><td>' + res.status_code + '</td><th>响应大小</th><td>' + toSize(res.body_length) + '</td>\</tr>\
+                        <tr><th>时间</th><td>' + getLocalTime(res.time) + '</td><th>真实IP</th><td><span class="overflow_hide detail_ip" style="width:100px;">' + pmEsc(res.ip) + '</span></td><th>客户端端口</th><td>'+(res.client_port>0 && res.client_port != ''?res.client_port:'')+'</td></tr>\
+                        <tr><th>类型</th><td>' + pmEsc(res.method) + '</td><th>状态</th><td>' + res.status_code + '</td><th>响应大小</th><td>' + toSize(res.body_length) + '</td>\</tr>\
                     </tbody></table></div>\
                     <div><b style="margin-left:10px">协议</b></div>\
-                    <div class="lib-con mt10"><div class="divpre">' + res.protocol + '</div></div>\
+                    <div class="lib-con mt10"><div class="divpre">' + pmEsc(res.protocol) + '</div></div>\
                     <div><b style="margin-left:10px">URL地址</b></div>\
                     <div class="lib-con mt10"><div class="divpre">' + url_html + '</div></div>\
                     <div><b style="margin-left:10px">完整IP列表</b></div>\
@@ -2090,6 +2111,34 @@ function wsTableErrorLogRequest(page){
     });
 }
 
+
+function wsRawSiteLog(kind) {
+    var site = $('select[name="site"]').val();
+    if (!site || site === 'unset') { layer.msg('请选择站点'); return; }
+    var title = kind === 'error' ? '原始错误日志' : '原始访问日志';
+    function show() {
+        pmPost('/logs/site_log', {name: site, type: kind, lines: 300}, function (result) {
+            if (!result.status) { pmResult(result); return; }
+            var body = $('<div class="pd15">');
+            $('<pre>').css({maxHeight:'340px', overflow:'auto'}).text(result.data.lines.join('\n') || '暂无记录').appendTo(body);
+            $('<button type="button" class="btn btn-default">清空当前原始日志</button>').appendTo(body)
+                .on('click', function () {
+                    layer.confirm('清空 ' + pmEsc(site) + ' 的' + title + '？', function (confirm) {
+                        layer.close(confirm);
+                        pmPost('/logs/site_log_clear', {name: site, type: kind}, function (cleared) {
+                            pmResult(cleared, function () { body.find('pre').text('暂无记录'); });
+                        });
+                    });
+                });
+            layer.open({type:1, title:title, area:['720px','450px'], content:body[0].outerHTML,
+                success:function (element) {
+                    // Use the original DOM nodes to retain handlers.
+                    element.find('.layui-layer-content').empty().append(body);
+                }});
+        });
+    }
+    show();
+}
 
 function wsSitesErrorLog(){
 ////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -2128,6 +2177,9 @@ var html = '<div>\
                 <div class="divtable mtb10" id="ws_table"></div>\
             </div>';
 $(".soft-man-con").html(html);
+$('<button type="button" class="btn btn-default btn-sm">原始日志</button>').prependTo($('.soft-man-con').last())
+    .on('click', function () { wsRawSiteLog('error'); });
+
 
 //日期范围
 laydate.render({
@@ -2276,12 +2328,12 @@ function wsTableLogRequest(page){
 
                 list += '<tr>';
                 list += '<td>' + getLocalTime(data[i]['time'])+'</td>';
-                list += '<td><span class="overflow_hide" style="width:100px;">' + data[i]['domain'] +'</span></td>';
-                list += '<td><span class="overflow_hide" style="width:100px;">' + data[i]['ip'] +'</span></td>';
+                list += '<td><span class="overflow_hide" style="width:100px;">' + pmEsc(data[i]['domain']) +'</span></td>';
+                list += '<td><span class="overflow_hide" style="width:100px;">' + pmEsc(data[i]['ip']) +'</span></td>';
                 list += '<td>' + toSize(data[i]['body_length']) +'</td>';
                 list += '<td>' + toSecond(data[i]['request_time']) +'</td>';
-                list += '<td><span class="overflow_hide" style="width:130px;">' + data[i]['uri'] +'</span></td>';
-                list += '<td>'+spider_tip+'<span class="overflow_hide" style="width:60px;">' + data[i]['status_code']+'/' + data[i]['method'] +'</span></td>';
+                list += '<td><span class="overflow_hide" style="width:130px;">' + pmEsc(data[i]['uri']) +'</span></td>';
+                list += '<td>'+spider_tip+'<span class="overflow_hide" style="width:60px;">' + data[i]['status_code']+'/' + pmEsc(data[i]['method']) +'</span></td>';
 
                 var http_data = '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;';
                 if (data[i]['request_headers']!=''){
@@ -2316,8 +2368,8 @@ function wsTableLogRequest(page){
         $(".tablescroll .details").click(function(){
             var index = $(this).attr('data-id');
             var res = data[index];
-            var url = res.scheme+"://"+res.domain+res.uri;
-            var url_html = "<a class='btlink' href='"+url+"' target='_blank'>"+url+"</a>";
+            var url = (res.scheme === "https" ? "https" : "http") + "://" + res.domain + res.uri;
+            var url_html = "<a class='btlink' href='"+pmEsc(url)+"' target='_blank'>"+pmEsc(url)+"</a>";
             // console.log(url_html);
             // console.log(res);
             layer.open({
@@ -2329,11 +2381,11 @@ function wsTableLogRequest(page){
                 content: '<div class="pd15 lib-box">\
                     <div style="height:80px;"><table class="table" style="border:#ddd 1px solid; margin-bottom:10px">\
                     <tbody class="site_details_tbody">\
-                        <tr><th>时间</th><td>' + getLocalTime(res.time) + '</td><th>真实IP</th><td><span class="overflow_hide detail_ip" style="width:100px;">' + res.ip + '</span></td><th>客户端端口</th><td>'+(res.client_port>0 && res.client_port != ''?res.client_port:'')+'</td></tr>\
-                        <tr><th>类型</th><td>' + res.method + '</td><th>状态</th><td>' + res.status_code + '</td><th>响应大小</th><td>' + toSize(res.body_length) + '</td>\</tr>\
+                        <tr><th>时间</th><td>' + getLocalTime(res.time) + '</td><th>真实IP</th><td><span class="overflow_hide detail_ip" style="width:100px;">' + pmEsc(res.ip) + '</span></td><th>客户端端口</th><td>'+(res.client_port>0 && res.client_port != ''?res.client_port:'')+'</td></tr>\
+                        <tr><th>类型</th><td>' + pmEsc(res.method) + '</td><th>状态</th><td>' + res.status_code + '</td><th>响应大小</th><td>' + toSize(res.body_length) + '</td>\</tr>\
                     </tbody></table></div>\
                     <div><b style="margin-left:10px">协议</b></div>\
-                    <div class="lib-con mt10"><div class="divpre">' + res.protocol + '</div></div>\
+                    <div class="lib-con mt10"><div class="divpre">' + pmEsc(res.protocol) + '</div></div>\
                     <div><b style="margin-left:10px">URL地址</b></div>\
                     <div class="lib-con mt10"><div class="divpre">' + (url_html) + '</div></div>\
                     <div><b style="margin-left:10px">完整IP列表</b></div>\
@@ -2353,19 +2405,19 @@ function wsTableLogRequest(page){
             var res = data[index];
             var request_headers = res.request_headers;
 
-            var req_data_html = res.method +' ' + res.uri + '<br/>';
+            var req_data_html = pmEsc(res.method) +' ' + pmEsc(res.uri) + '<br/>';
 
             try {
                 var req_data = $.parseJSON(request_headers);
                 for (var d in req_data) {
                     if (d == 'payload'){
-                        req_data_html += '<b style="color:red;">'+d +"</b>:"+req_data[d]+"<br/>";
+                        req_data_html += '<b style="color:red;">'+d +"</b>:"+pmEsc(req_data[d])+"<br/>";
                     } else{
-                        req_data_html += d+":"+req_data[d]+"<br/>";
+                        req_data_html += d+":"+pmEsc(req_data[d])+"<br/>";
                     }
                 }
             } catch (error) {
-                req_data_html += request_headers;
+                req_data_html += pmEsc(request_headers);
             }
 
 
@@ -2424,6 +2476,8 @@ var html = '<div>\
                     <span>状态码: </span>\
                     <select class="bt-input-text" name="status_code" style="margin-left:4px">\
                         <option value="all">所有</option>\
+                        <option value="4xx">4xx</option>\
+                        <option value="5xx">5xx</option>\
                         <option value="500">500</option>\
                         <option value="502">502</option>\
                         <option value="503">503</option>\
@@ -2493,12 +2547,33 @@ var html = '<div>\
                         <input type="text" name="search_uri" class="form-control btn-group-sm" autocomplete="off" placeholder="URI搜索" style="font-size: 12px;padding: 0 10px;height:30px;">\
                         <div class="input-group-btn btn-group-sm">\
                             <button id="logs_search" type="button" class="btn btn-default">搜索</button>\
+                            <button id="ws_purge" type="button" class="btn btn-default">删除明细</button>\
                         </div>\
                     </div>\
                 </div>\
                 <div class="divtable mtb10" id="ws_table"></div>\
             </div>';
 $(".soft-man-con").html(html);
+$('<button type="button" class="btn btn-default btn-sm">原始日志</button>').prependTo($('.soft-man-con').last())
+    .on('click', function () { wsRawSiteLog('access'); });
+
+
+$('#ws_purge').click(function () {
+    var site = $('select[name="site"]').val();
+    var date = $('#time_choose').attr('data-name') || $('#search_time button.cur').attr('data-name');
+    var selection = $('#time_choose').val() || $('#search_time button.cur').text();
+    if (!site || !date) { layer.msg('请选择站点和时间范围'); return; }
+    layer.confirm('删除 ' + pmEsc(site) + ' 在「' + pmEsc(selection) + '」的访问明细？原始站点日志和历史汇总仍保留。', function (i) {
+        layer.close(i);
+        wsPost('purge_access_logs', '', {site: site, query_date: date, confirm: site}, function (response) {
+            var result = $.parseJSON(response.data);
+            layer.msg(result.status ? '已删除 ' + result.data.deleted + ' 条访问明细' : result.msg,
+                {icon: result.status ? 1 : 2});
+            if (result.status) wsTableLogRequest(1);
+        });
+    });
+});
+
 
 $('input[name="ip"]').bind('focus', function(e){
     $(this).keyup(function(e){

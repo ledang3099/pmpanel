@@ -30,6 +30,7 @@ def getPluginDir():
 
 sys.path.append(getPluginDir() + "/class")
 from LuaMaker import LuaMaker
+import report
 
 
 def listToLuaFile(path, lists):
@@ -191,9 +192,9 @@ def loadDebugLogFile():
 
 def pSqliteDb(dbname='web_logs', site_name='unset', name="logs"):
 
-    db_dir = getServerDir() + '/logs/' + site_name
-    if not os.path.exists(db_dir):
-        mw.execShell('mkdir -p ' + db_dir)
+    db_path = report.directory(getServerDir(), site_name)
+    db_path.mkdir(parents=True, exist_ok=True)
+    db_dir = str(db_path)
 
     file = db_dir + '/' + name + '.db'
     if not os.path.exists(file):
@@ -281,7 +282,7 @@ def initDreplace():
     ]
 
     for fl in file_list:
-        loadLuaFile(fl)
+        loadLuaFileReload(fl)
 
     loadConfigFile()
     loadLuaSiteFile()
@@ -293,8 +294,8 @@ def initDreplace():
 
 
 def luaRestart():
-    mw.opWeb("stop")
-    mw.opWeb("start")
+    from utils.site_acme import reload_openresty
+    reload_openresty(mw.getServerDir())
 
 
 def start():
@@ -331,13 +332,6 @@ def restart():
 
 def reload():
     initDreplace()
-
-    file_list = [
-        'webstats_common.lua',
-        'webstats_log.lua',
-    ]
-    for fl in file_list:
-        loadLuaFileReload(fl)
 
     loadDebugLogFile()
     makeOpDstRunLua()
@@ -584,47 +578,18 @@ def toSumField(sql):
     return field
 
 
+def summaryQuery(site, query_date):
+    start, end = report.date_bounds(query_date)
+    lower = time.strftime('%Y%m%d%H', time.localtime(start))
+    upper = time.strftime('%Y%m%d%H', time.localtime(end - 1))
+    db = pSqliteDb('request_stat', site)
+    return db.where("time>=? AND time<=?", (lower, upper)), start, end
+
+
 def getSiteStatInfo(domain, query_date):
-    conn = pSqliteDb('request_stat', domain)
-    conn = conn.where("1=1", ())
-
-    field = 'time,req,pv,uv,ip,length'
-    field_sum = toSumField(field.replace("time,", ""))
-
-    time_field = "substr(time,1,6),"
-
-    field_sum = time_field + field_sum
-    conn = conn.field(field_sum)
-    if query_date == "today":
-        todayTime = time.strftime(
-            '%Y%m%d00', time.localtime(time.time() - 0 * 86400))
-        conn.andWhere("time >= ?", (todayTime,))
-    elif query_date == "yesterday":
-        startTime = time.strftime(
-            '%Y%m%d00', time.localtime(time.time() - 1 * 86400))
-        endTime = time.strftime(
-            '%Y%m%d00', time.localtime(time.time()))
-        conn.andWhere("time>=? and time<=?", (startTime, endTime))
-    elif query_date == "l7":
-        todayTime = time.strftime(
-            '%Y%m%d00', time.localtime(time.time() - 7 * 86400))
-        conn.andWhere("time >= ?", (todayTime,))
-    elif query_date == "l30":
-        todayTime = time.strftime(
-            '%Y%m%d00', time.localtime(time.time() - 30 * 86400))
-        conn.andWhere("time >= ?", (todayTime,))
-    else:
-        exlist = query_date.split("-")
-        start = time.strftime(
-            '%Y%m%d00', time.localtime(int(exlist[0])))
-        end = time.strftime(
-            '%Y%m%d23', time.localtime(int(exlist[1])))
-        conn.andWhere("time >= ? and time <= ? ", (start, end,))
-
-    # 统计总数
-    stat_list = conn.inquiry(field)
-    del(stat_list[0]['time'])
-    return stat_list[0]
+    conn, _, _ = summaryQuery(domain, query_date)
+    fields = toSumField('req,pv,uv,ip,length')
+    return conn.field(fields).inquiry('req,pv,uv,ip,length')[0]
 
 
 def getOverviewList():
@@ -632,62 +597,15 @@ def getOverviewList():
     check = checkArgs(args, ['site', 'query_date', 'order'])
     if not check[0]:
         return check[1]
-
     domain = args['site']
-    query_date = args['query_date']
-    order = args['order']
-
+    conn, start, end = summaryQuery(domain, args['query_date'])
     setDefaultSite(domain)
-    conn = pSqliteDb('request_stat', domain)
-    conn = conn.where("1=1", ())
-
-    field = 'time,req,pv,uv,ip,length'
-    field_sum = toSumField(field.replace("time,", ""))
-
-    time_field = "substr(time,1,8),"
-    if order == "hour":
-        time_field = "substr(time,9,10),"
-
-    field_sum = time_field + field_sum
-    conn = conn.field(field_sum)
-    if query_date == "today":
-        todayTime = time.strftime(
-            '%Y%m%d00', time.localtime(time.time() - 0 * 86400))
-        conn.andWhere("time >= ?", (todayTime,))
-    elif query_date == "yesterday":
-        startTime = time.strftime(
-            '%Y%m%d00', time.localtime(time.time() - 1 * 86400))
-        endTime = time.strftime(
-            '%Y%m%d00', time.localtime(time.time()))
-        conn.andWhere("time>=? and time<=?", (startTime, endTime))
-    elif query_date == "l7":
-        todayTime = time.strftime(
-            '%Y%m%d00', time.localtime(time.time() - 7 * 86400))
-        conn.andWhere("time >= ?", (todayTime,))
-    elif query_date == "l30":
-        todayTime = time.strftime(
-            '%Y%m%d00', time.localtime(time.time() - 30 * 86400))
-        conn.andWhere("time >= ?", (todayTime,))
-    else:
-        exlist = query_date.split("-")
-        start = time.strftime(
-            '%Y%m%d00', time.localtime(int(exlist[0])))
-        end = time.strftime(
-            '%Y%m%d23', time.localtime(int(exlist[1])))
-        conn.andWhere("time >= ? and time <= ? ", (start, end,))
-
-    # 统计总数
-    stat_list = conn.inquiry(field)
-    del(stat_list[0]['time'])
-
-    # 分组统计
-    dlist = conn.group(time_field.strip(",")).inquiry(field)
-
-    data = {}
-    data['data'] = dlist
-    data['stat_list'] = stat_list[0]
-
-    return mw.returnJson(True, 'ok', data)
+    fields = toSumField('req,pv,uv,ip,length')
+    totals = conn.field(fields).inquiry('req,pv,uv,ip,length')[0]
+    bucket = "substr(time,9,2)" if args['order'] == 'hour' else "substr(time,1,8)"
+    data = conn.field(bucket + ',' + fields).group(bucket).inquiry('time,req,pv,uv,ip,length')
+    details = report.details(report.directory(getServerDir(), domain), start, end)
+    return mw.returnJson(True, 'ok', {'data': data, 'stat_list': totals, 'details': details})
 
 
 def getSiteList():
@@ -750,14 +668,11 @@ def getLogsRealtimeInfo():
 
 
 def attacHistoryLogHack(conn, site_name, query_date='today'):
-    if query_date == "today":
-        return
     db_dir = getServerDir() + '/logs/' + site_name
     file = db_dir + '/history_logs.db'
     if os.path.exists(file):
-        attach = "ATTACH DATABASE '" + file + "' as 'history_logs'"
-        # print(attach)
-        r = conn.originExecute(attach)
+        attach = "ATTACH DATABASE ? AS history_logs"
+        conn.originExecute(attach, (file,))
         sql_table = "(select * from web_logs union all select * from history_logs.web_logs)"
         # print(sql_table)
         conn.table(sql_table)
@@ -835,24 +750,16 @@ def getLogsList():
     elif int(spider_type) > 0:
         conn = conn.andWhere("is_spider=?", (spider_type,))
 
-    todayTime = time.strftime('%Y-%m-%d 00:00:00', time.localtime())
-    todayUt = int(time.mktime(time.strptime(todayTime, "%Y-%m-%d %H:%M:%S")))
-    if query_date == 'today':
-        conn = conn.andWhere("time>=?", (todayUt,))
-    elif query_date == "yesterday":
-        conn = conn.andWhere("time>=? and time<=?", (todayUt - 86400, todayUt))
-    elif query_date == "l7":
-        conn = conn.andWhere("time>=?", (todayUt - 7 * 86400,))
-    elif query_date == "l30":
-        conn = conn.andWhere("time>=?", (todayUt - 30 * 86400,))
-    else:
-        exlist = query_date.split("-")
-        conn = conn.andWhere("time>=? and time<=?", (exlist[0], exlist[1]))
+    start, end = report.date_bounds(query_date)
+    conn = conn.andWhere("time>=? AND time<?", (start, end))
 
     if search_uri != "":
         conn = conn.andWhere("uri like '%" + search_uri.replace("'", "''") + "%'", ())
 
-    if status_code != "all":
+    if status_code in ("2xx", "3xx", "4xx", "5xx"):
+        first = int(status_code[0]) * 100
+        conn = conn.andWhere("status_code BETWEEN ? AND ?", (first, first + 99))
+    elif status_code != "all":
         conn = conn.andWhere("status_code=?", (status_code,))
 
     attacHistoryLogHack(conn, domain, query_date)
@@ -922,21 +829,10 @@ def getLogsErrorList():
             conn = conn.andWhere("status_code=?", (status_code,))
     else:
         conn = conn.andWhere(
-            "(status_code like '50%' or status_code like '40%')", ())
+            "status_code BETWEEN 400 AND 599", ())
 
-    todayTime = time.strftime('%Y-%m-%d 00:00:00', time.localtime())
-    todayUt = int(time.mktime(time.strptime(todayTime, "%Y-%m-%d %H:%M:%S")))
-    if query_date == 'today':
-        conn = conn.andWhere("time>=?", (todayUt,))
-    elif query_date == "yesterday":
-        conn = conn.andWhere("time>=? and time<=?", (todayUt - 86400, todayUt))
-    elif query_date == "l7":
-        conn = conn.andWhere("time>=?", (todayUt - 7 * 86400,))
-    elif query_date == "l30":
-        conn = conn.andWhere("time>=?", (todayUt - 30 * 86400,))
-    else:
-        exlist = query_date.split("-")
-        conn = conn.andWhere("time>=? and time<=?", (exlist[0], exlist[1]))
+    start, end = report.date_bounds(query_date)
+    conn = conn.andWhere("time>=? AND time<?", (start, end))
 
     attacHistoryLogHack(conn, domain, query_date)
 
@@ -1464,6 +1360,24 @@ def uninstallPreInspection():
     stop()
     return 'ok'
 
+def purgeAccessLogs():
+    import sqlite3
+
+    args = getArgs()
+    site = args.get('site', '')
+    if not site or args.get('confirm') != site or site not in getSiteListData()['list']:
+        return mw.returnJson(False, '请确认有效的站点')
+    try:
+        start, end = report.date_bounds(args.get('query_date', ''))
+        deleted = report.purge(report.directory(getServerDir(), site), start, end)
+    except BlockingIOError:
+        return mw.returnJson(False, '日志维护正在运行，请稍后重试')
+    except (OSError, ValueError, sqlite3.Error) as error:
+        return mw.returnJson(False, '日志删除失败：' + str(error))
+    mw.writeLog('网站统计', f'删除 {site} 的访问日志 {deleted} 条')
+    return mw.returnJson(True, '已删除访问明细', {'deleted': deleted})
+
+
 if __name__ == "__main__":
     func = sys.argv[1]
     if func == 'status':
@@ -1498,6 +1412,8 @@ if __name__ == "__main__":
         print(getSiteList())
     elif func == 'get_logs_list':
         print(getLogsList())
+    elif func == 'purge_access_logs':
+        print(purgeAccessLogs())
     elif func == 'get_logs_error_list':
         print(getLogsErrorList())
     elif func == 'get_logs_realtime_info':

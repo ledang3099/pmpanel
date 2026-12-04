@@ -201,8 +201,7 @@ local function run_app()
         local request_uri = ngx.var.request_uri
         local body_length = C:get_length()
         local domain = host or "unknown"
-        local forwarded_proto = ngx.var.http_x_forwarded_proto or ngx.var.http_x_forwarded_protocol or ngx.var.http_x_scheme or ""
-        local http_protocol = forwarded_proto ~= "" and string.lower(forwarded_proto) or (ngx.var.scheme or "http")
+        local http_protocol = ngx.var.scheme or "http"
 
         local kv = {
             id = new_id,
@@ -254,7 +253,7 @@ local function run_app()
             local is_spider, request_spider, spider_index = C:match_spider(user_agent)
             if not is_spider then
                 client_stat_fields = C:match_client_arr(user_agent)
-                local pvc, uvc = C:statistics_request(ip, is_spider, body_length)
+                local pvc, uvc = C:statistics_request(input_sn, ip, is_spider)
                 local ipc = C:statistics_ipc(input_sn, ip)
                 
                 if ipc > 0 then request_stat_fields["ip"] = 1 end

@@ -322,7 +322,7 @@ end
 function _M.get_length(self)
     local clen = ngx.var.body_bytes_sent
     if clen == nil then clen = 0 end
-    return tonumber(clen)
+    return tonumber(clen) or 0
 end
 
 --[[
@@ -606,20 +606,16 @@ function _M.cron(self)
 
                             local stat_fields_is = stat_fields[input_sn]
                             for stf_k, stf_v in pairs(stat_tmp_fields) do
-                                if excluded then
-                                    if stf_k == "spider_stat_fields" or stf_k == "client_stat_fields" then
-                                        break
+                                if not excluded or stf_k == "request_stat_fields" then
+                                    local stf_is = stat_fields_is[stf_k]
+                                    if not stf_is then
+                                        stf_is = {}
+                                        stat_fields_is[stf_k] = stf_is
                                     end
-                                end
 
-                                local stf_is = stat_fields_is[stf_k]
-                                if not stf_is then
-                                    stf_is = {}
-                                    stat_fields_is[stf_k] = stf_is
-                                end
-
-                                for sv_k, sv_v in pairs(stf_v) do
-                                    stf_is[sv_k] = (stf_is[sv_k] or 0) + sv_v
+                                    for sv_k, sv_v in pairs(stf_v) do
+                                        stf_is[sv_k] = (stf_is[sv_k] or 0) + sv_v
+                                    end
                                 end
                             end
 
@@ -816,33 +812,23 @@ end
 
 function _M.statistics_ipc(self, input_sn, ip)
     -- 判断IP是否重复的时间限定范围是请求的当前时间+24小时
-    local ipc = 0
-    local ip_token = input_sn..'_'..ip
-    if not cache:get(ip_token) then
-        ipc = 1
-        cache:set(ip_token,1, self:get_end_time())
-    end
-    return ipc
+    if ip == "unknown" then return 0 end
+    local token = "ip:" .. ngx.md5(input_sn .. "\0" .. ip .. "\0" .. ngx.today())
+    return cache:safe_add(token, 1, self:get_end_time()) and 1 or 0
 end
 
-function _M.statistics_request(self, ip, is_spider, body_length)
-    local pvc = 0
-    local uvc = 0
-    if not is_spider and ngx.status == 200 and body_length > 0 then
-        local ua = ngx.var.http_user_agent or ''
-        ua = string.lower(ua)
-
-        pvc = 1
-        if ua and ua ~= '' then
-            local today = ngx.today()
-            local uv_token = ngx.md5(ip .. ua .. today)
-            if not cache:get(uv_token) then
-                uvc = 1
-                cache:set(uv_token,1, self:get_end_time())
-            end
-        end
+function _M.statistics_request(self, input_sn, ip, is_spider)
+    if is_spider or ngx.req.get_method() ~= "GET" or ngx.status < 200 or ngx.status >= 400 then
+        return 0, 0
     end
-    return pvc, uvc
+    local content_type = tostring(ngx.header["Content-Type"] or "")
+    if not content_type:lower():find("text/html", 1, true) and ngx.status ~= 304 then
+        return 0, 0
+    end
+    local ua = string.lower(ngx.var.http_user_agent or "")
+    if ua == "" or ip == "unknown" then return 1, 0 end
+    local token = "uv:" .. ngx.md5(input_sn .. "\0" .. ip .. "\0" .. ua .. "\0" .. ngx.today())
+    return 1, cache:safe_add(token, 1, self:get_end_time()) and 1 or 0
 end
 
 function _M.statistics_request_old(self, ip, is_spider, body_length)
@@ -1069,13 +1055,11 @@ end
 
 
 function _M.get_end_time(self)
-    local s_time = ngx.time()
-    local n_date = os.date("*t",s_time + 86400)
-    n_date.hour = 0
-    n_date.min = 0
-    n_date.sec = 0
-    local d_time = ngx.time(n_date)
-    return d_time - s_time
+    local current = ngx.time()
+    local tomorrow = os.date("*t", current)
+    tomorrow.day = tomorrow.day + 1
+    tomorrow.hour, tomorrow.min, tomorrow.sec, tomorrow.isdst = 0, 0, 0, nil
+    return math.max(1, os.time(tomorrow) - current)
 end
 
 
@@ -1288,31 +1272,8 @@ function _M.match_client(self, ua)
 end
 
 function _M.get_client_ip(self)
-    local client_ip = "unknown"
-    if auto_config and auto_config['cdn'] == true then
-        for _, v in ipairs(auto_config['cdn_headers'] or {}) do
-            local header_var = "http_" .. string.gsub(string.lower(v), "-", "_")
-            local ip_list = ngx.var[header_var]
-            if ip_list ~= nil and ip_list ~= "" then
-                client_ip = self:split(ip_list, ',')[1]
-                break
-            end
-        end
-    end
-
-    if type(client_ip) == 'table' then client_ip = "" end
-    if client_ip ~= "unknown" and ngx.re.match(client_ip,"^([a-fA-F0-9]*):") then
-        return client_ip
-    end
-
-    if  not ngx.re.match(client_ip,"\\d+\\.\\d+\\.\\d+\\.\\d+") == nil or not self:is_ipaddr(client_ip) then
-        client_ip = ngx.var.remote_addr
-        if client_ip == nil then
-            client_ip = "unknown"
-        end
-    end
-
-    return client_ip
+    -- OpenResty's Real IP module resolves headers from configured trusted proxies.
+    return ngx.var.remote_addr or "unknown"
 end
 
 return _M
