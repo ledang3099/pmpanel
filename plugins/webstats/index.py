@@ -86,11 +86,14 @@ def luaConf():
     return mw.getServerDir() + '/web_conf/nginx/vhost/webstats.conf'
 
 
+def legacyAvailable():
+    return os.path.isfile(getServerDir() + '/lua/default.json')
+
+
 def status():
-    path = luaConf()
-    if not os.path.exists(path):
-        return 'stop'
-    return 'start'
+    if legacyAvailable():
+        return 'start' if os.path.isfile(luaConf()) else 'stop'
+    return 'start' if os.path.isfile(getServerDir() + '/version.pl') else 'stop'
 
 
 def loadLuaFile(name):
@@ -330,6 +333,8 @@ def restart():
 
 
 def reload():
+    if not legacyAvailable():
+        return 'ok'
     initDreplace()
 
     file_list = [
@@ -1461,12 +1466,63 @@ def installPreInspection():
     return 'ok'
 
 def uninstallPreInspection():
-    stop()
+    if os.path.isfile(luaConf()):
+        stop()
     return 'ok'
+
+def accessAnalytics(action):
+    import sqlite3
+    from pathlib import Path
+    import access_analytics as analytics
+
+    args = getArgs()
+    site = args.get('site', '')
+    rows = mw.M('sites').field('name').order('name').select() or []
+    sites = [row['name'] for row in rows]
+    root = Path(mw.getLogsDir())
+    runtime = Path(mw.getServerDir()) / 'webstats-access'
+    try:
+        if not os.path.isfile(getServerDir() + '/version.pl'):
+            raise ValueError('请先安装网站统计插件')
+        if action == 'enable_static':
+            from utils.site_acme import reload_openresty
+            if not site or site not in sites or not analytics.SITE.fullmatch(site):
+                raise ValueError('请选择有效站点')
+            path = Path(mw.getServerDir()) / 'web_conf/nginx/vhost' / (site + '.conf')
+            analytics.enable_static_logging(path, lambda: reload_openresty(mw.getServerDir()))
+            mw.writeLog('网站统计', f'启用 {site} 的静态资源访问日志')
+            data = {}
+        elif action in ('error', 'clear_raw'):
+            if not site or site not in sites or not analytics.SITE.fullmatch(site):
+                raise ValueError('请选择有效站点')
+            kind = args.get('kind', 'error')
+            if kind not in ('access', 'error'):
+                raise ValueError('日志类型无效')
+            path = root / (site + ('.error.log' if kind == 'error' else '.log'))
+            if action == 'clear_raw':
+                if args.get('confirm') != site:
+                    raise ValueError('请确认要清空的站点')
+                analytics.clear_raw(path)
+                mw.writeLog('网站统计', f'清空 {site} 的当前 {kind} 原始日志')
+                data = {}
+            else:
+                data = analytics.tail_error(path, args.get('keyword', ''))
+        else:
+            data = analytics.run_action(runtime, root, sites, args, action)
+            if action == 'overview':
+                data['legacy'] = legacyAvailable()
+            if action == 'delete':
+                mw.writeLog('网站统计', f'删除 {site} 的索引日志 {args.get("start", "")} 至 {args.get("end", "")}')
+        return mw.returnJson(True, '操作完成', data)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+        return mw.returnJson(False, str(error))
+
 
 if __name__ == "__main__":
     func = sys.argv[1]
-    if func == 'status':
+    if func in ('access_overview', 'access_logs', 'access_export', 'access_delete', 'access_error', 'access_clear_raw', 'access_enable_static'):
+        print(accessAnalytics(func[len('access_'):]))
+    elif func == 'status':
         print(status())
     elif func == 'start':
         print(start())

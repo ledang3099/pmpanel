@@ -12,11 +12,11 @@
 		}
 	],
 	"sort": "2",
-	"ps": "网站统计报表",
+	"ps": "按原始访问日志统计请求、访客、流量与错误",
 	"name": "webstats",
 	"title": "网站统计",
 	"shell": "install.sh",
-	"versions":"0.2.5",
+	"versions":"0.3.0",
 	"tip": "soft",
 	"install_pre_inspection":true,
 	"uninstall_pre_inspection":true,

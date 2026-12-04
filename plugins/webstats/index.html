@@ -190,16 +190,17 @@
 <div class="bt-form">
 	<div class="bt-w-main">
 		<div class="bt-w-menu">
-			<p class="bgw" onclick="pluginService('webstats');">服务</p>
-			<p onclick="wsOverview();">概览</p>
-            <p onclick="wsSitesList();">网站列表</p>
-            <p onclick="wsSpiderStat();">蜘蛛统计</p>
-			<p onclick="wsClientStat();">客户端统计</p>
-            <p onclick="wsIpStat();">IP统计</p>
-            <p onclick="wsUriStat();">URI统计</p>
-            <p onclick="wsSitesErrorLog();">错误日志</p>
-			<p onclick="wsSitesLog();">网站日志</p>
-			<p onclick="wsGlobalSetting();">全局设置</p>
+			<p class="bgw" onclick="wsAccessAnalytics();">日志统计</p>
+            <p class="ws-legacy" style="display:none" onclick="pluginService('webstats');">服务</p>
+			<p class="ws-legacy" style="display:none" onclick="wsOverview();">旧版概览</p>
+            <p class="ws-legacy" style="display:none" onclick="wsSitesList();">网站列表</p>
+            <p class="ws-legacy" style="display:none" onclick="wsSpiderStat();">蜘蛛统计</p>
+			<p class="ws-legacy" style="display:none" onclick="wsClientStat();">客户端统计</p>
+            <p class="ws-legacy" style="display:none" onclick="wsIpStat();">IP统计</p>
+            <p class="ws-legacy" style="display:none" onclick="wsUriStat();">URI统计</p>
+            <p class="ws-legacy" style="display:none" onclick="wsSitesErrorLog();">错误日志</p>
+			<p class="ws-legacy" style="display:none" onclick="wsSitesLog();">网站日志</p>
+			<p class="ws-legacy" style="display:none" onclick="wsGlobalSetting();">全局设置</p>
 		</div>
 		<div class="bt-w-con pd15" style="height: 550px; overflow: auto;">
 			<div class="soft-man-con"></div>
@@ -207,12 +208,13 @@
 	</div>
 </div>
 <script type="text/javascript">
-resetPluginWinWidth(950);
+resetPluginWinWidth(1050);
+function wsAccessAnalyticsBoot() { wsAccessAnalytics(); }
 $.getScript( "/static/js/echarts.min.js", function(){
 	console.log("echarts load done");
 });
 $.getScript( "/plugins/file?name=webstats&f=js/stats.js", function(){
-	pluginService('webstats');
+	$.getScript('/plugins/file?name=webstats&f=js/access-analytics.js', wsAccessAnalyticsBoot);
 });
 
 $.getScript( "/plugins/file?name=webstats&f=js/setting.js", function(){
