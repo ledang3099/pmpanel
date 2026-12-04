@@ -16,7 +16,7 @@
 	"name": "webstats",
 	"title": "网站统计",
 	"shell": "install.sh",
-	"versions":"0.2.5",
+	"versions":"1.0",
 	"tip": "soft",
 	"install_pre_inspection":true,
 	"uninstall_pre_inspection":true,
