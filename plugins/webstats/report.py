@@ -90,7 +90,7 @@ def details(path, start, end):
     if not sources:
         return {"logged": 0, "unique_ip": 0, "estimated_uv": 0, "http4xx": 0, "http5xx": 0,
                 "avg_ms": None, "recent_qps": 0, "top_paths": [], "top_sources": []}
-    with closing(sqlite3.connect(":memory:", timeout=10)) as db:
+    with closing(sqlite3.connect("file::memory:", timeout=10, uri=True)) as db:
         db.row_factory = sqlite3.Row
         selections = []
         args = []

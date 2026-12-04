@@ -1,7 +1,7 @@
 # pmpanel 项目说明(给 Claude Code 的上下文)
 
 pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apache-2.0, 保留 LICENSE 与 NOTICE)。
-当前版本 1.2.6(`web/version.py`)。
+当前版本 1.2.7(`web/version.py`)。
 
 ## 仓库与协作规则
 
@@ -63,7 +63,7 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
 
 ## 待办 / 已知事项
 
-- 已发布 Release 1.2.0、1.2.1、1.2.3、1.2.5; 下一个要发布的是 1.2.6(1.2.5 的标签指向 PR #17 合并点, 不含 PR #19–#21)。误建的 Release `1.22` 已删除, 残留的 `1.22` 标签可在 Tags 页面删除。
+- 已发布 Release 1.2.0、1.2.1、1.2.3、1.2.5、1.2.6; 下一个要发布的是 1.2.7(含 PR #22 邮件服务器、#24 网站统计重建、#25 OP WAF 1.0; #23 被 #24 取代已关闭)。残留的 `1.22` 标签可在 Tags 页面删除。
 - 已合并可删除的分支: `update/plugin-runtime-verification`, `update/plugin-releases`, `fix/panel-audit-debian`
   (云端会话没有删除分支的权限, 需在 GitHub 网页上删除)。
 - 未验证: 防火墙 IPv6 屏蔽(测试容器的 ufw 未开 IPv6); PgSQL/MongoDB 页面(测试环境未安装)。
