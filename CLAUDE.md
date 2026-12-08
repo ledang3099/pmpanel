@@ -15,7 +15,7 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
 ## 命名
 
 - 系统命令 `pm`(原 `mw`), 安装目录 `/www/server/pmpanel`。
-- 侧边栏: 首页、网站、数据库、监控、安全、文件、日志、终端、计划任务、应用市场(原"软件管理")、面板设置。
+- 侧边栏: 首页、网站、数据库、监控、防火墙、安全、文件、日志、终端、计划任务、应用市场(原"软件管理")、面板设置。
 
 ## 代码结构(新增/重写的部分)
 
@@ -27,6 +27,7 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
 | 终端(本机 pty, 多标签) | `web/utils/ssh/pty_terminal.py`, Socket.IO 事件在 `web/admin/__init__.py`, 路由 `web/admin/terminal/` | `terminal.html`, `terminal.js` |
 | 全局文件编辑器(非模态、多标签、跨页面保留) | `/files/get_body`, `/files/save_body` | `web/static/app/pm-editor.js`, `onlineEditFile()` 在 `public.js` |
 | 面板在线更新 | `web/utils/system/update.py`, 覆盖脚本 `scripts/update/apply_release.py` | `index.js` |
+| 防火墙栏目(网站防火墙, OpenResty Lua 引擎; 规则/CC/地区/端口/日志/木马查杀/告警/自学习/备份) | `web/utils/waf/`(标准库, 面板钩子在 `panel_hooks.py`), 引擎 `web/misc/waf/engine.lua`, 路由 `web/admin/waf/`, 后台 `panel_task.py` 的 `wafTask()`, 文档 `docs/waf.md` | `waf.html`, `waf.js` |
 | ModSecurity + OWASP CRS 防火墙插件 | `plugins/modsecurity/` | 同目录 |
 | 从 mdserver-web 原地迁移(只迁数据, 不复制旧代码; 失败回滚) | `scripts/migrate/mw_to_pm.py`(inspect/convert/fixfiles/post/verify/restore) | `scripts/migrate/mdserver-web.sh` |
 | 新页面公共样式与工具 | — | `pm-theme.css` 末尾的 `pm-*` 组件, `web/static/app/pm-ui.js` |

@@ -17,6 +17,7 @@ from .soft import blueprint as SoftModule
 from .plugins import blueprint as PluginsModule
 from .crontab import blueprint as CrontabModule
 from .firewall import blueprint as FirewallModule
+from .waf import blueprint as WafModule
 from .monitor import blueprint as MonitorModule
 from .system import blueprint as SystemModule
 from .database import blueprint as DatabaseModule
@@ -33,6 +34,7 @@ def get_submodules():
         PluginsModule,
         CrontabModule,
         FirewallModule,
+        WafModule,
         MonitorModule,
         SystemModule,
         DatabaseModule,
