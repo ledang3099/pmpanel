@@ -458,6 +458,12 @@ class sites(object):
                 mw.execShell('rm -rf ' + _q(site_error))
 
         thisdb.deleteBindingBySiteId(site_id)
+
+        try:
+            from utils.waf.panel_hooks import bindings_changed
+            bindings_changed()
+        except Exception:
+            pass
         mw.restartWeb()
 
         self.runHook('site_cb', 'delete')
@@ -917,6 +923,12 @@ class sites(object):
             return mw.returnData(False, msg)
 
         thisdb.addBinding(site_id,domain,port,dir_name)
+
+        try:
+            from utils.waf.panel_hooks import bindings_changed
+            bindings_changed()
+        except Exception:
+            pass
         msg = mw.getInfo('网站[{1}]子目录[{2}]绑定到[{3}]',(info['name'], dir_name, domain))
         mw.writeLog('网站管理', msg)
         mw.restartWeb()
@@ -976,6 +988,12 @@ class sites(object):
         mw.restartWeb()
 
         thisdb.deleteBindingById(binding_id)
+
+        try:
+            from utils.waf.panel_hooks import bindings_changed
+            bindings_changed()
+        except Exception:
+            pass
         return mw.returnJson(True, '删除成功!')
 
 

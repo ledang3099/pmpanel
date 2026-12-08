@@ -1,0 +1,55 @@
+{% extends "layout.html" %}
+{% block content %}
+<style>
+.waf-tabs { flex-wrap: wrap; }
+.waf-chart { display: flex; align-items: flex-end; gap: 2px; height: 120px; padding: 8px 0; border-bottom: 1px solid var(--pm-border); }
+.waf-chart div { flex: 1; min-width: 2px; background: #cbd5e1; border-radius: 2px 2px 0 0; position: relative; }
+.waf-chart div i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--pm-danger, #dc2626); border-radius: 2px 2px 0 0; }
+.waf-chart-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--pm-muted); margin-top: 4px; }
+.waf-top td:last-child { text-align: right; width: 70px; }
+.waf-ellipsis { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+.waf-form input.bt-input-text, .waf-form select.bt-input-text { width: 120px; }
+.waf-form textarea.bt-input-text { width: 100%; max-width: 560px; height: 90px; font-family: Menlo, Consolas, monospace; font-size: 12px; }
+.waf-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.waf-inline .bt-input-text { width: auto; }
+.waf-progress { height: 8px; background: #eef1f5; border-radius: 4px; overflow: hidden; margin: 8px 0; }
+.waf-progress i { display: block; height: 100%; background: var(--pm-primary); width: 0; transition: width .3s; }
+.waf-ch { border: 1px solid var(--pm-border); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
+.waf-ch .bt-input-text { width: 100%; max-width: 420px; }
+.waf-detail td:first-child { width: 90px; color: var(--pm-muted); white-space: nowrap; }
+.waf-detail td { padding: 6px 8px; border-bottom: 1px solid #f1f3f6; word-break: break-all; font-size: 13px; }
+.waf-tab-body .table-responsive { overflow-x: auto; }
+@media (max-width: 760px) {
+  .waf-ellipsis { max-width: 180px; }
+  .waf-form textarea.bt-input-text { max-width: 100%; }
+}
+</style>
+<div class="main-content">
+	<div class="container-fluid pm-page">
+		<div class="pos-box bgw mtb15">
+			<div class="position f14 c9 pull-left">
+				<a class="plr10 c4" href="/">首页</a>/<span class="plr10 c4">防火墙</span>
+			</div>
+		</div>
+		<div class="pm-panel" id="wafPanel">
+			<div class="pm-tabs waf-tabs">
+				<span class="pm-tab" data-tab="overview">概览</span>
+				<span class="pm-tab" data-tab="sites">站点防护</span>
+				<span class="pm-tab" data-tab="ip">IP 名单</span>
+				<span class="pm-tab" data-tab="rules">规则库</span>
+				<span class="pm-tab" data-tab="cc">CC 与限速</span>
+				<span class="pm-tab" data-tab="region">地区封禁</span>
+				<span class="pm-tab" data-tab="ports">端口规则</span>
+				<span class="pm-tab" data-tab="logs">攻击日志</span>
+				<span class="pm-tab" data-tab="scan">木马查杀</span>
+				<span class="pm-tab" data-tab="alerts">告警推送</span>
+				<span class="pm-tab" data-tab="learn">智能优化</span>
+				<span class="pm-tab" data-tab="backup">备份导入</span>
+				<span class="pm-tab" data-tab="diag">部署诊断</span>
+			</div>
+			<div class="pm-tab-body waf-tab-body" id="wafBody"></div>
+		</div>
+	</div>
+</div>
+<script src="/static/app/waf.js?v={{config.version}}"></script>
+{% endblock %}

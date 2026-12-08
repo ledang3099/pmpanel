@@ -332,6 +332,22 @@ def restartPanelService():
 # --------------------------------------Panel Restart End   --------------------------------------------- #
 
 
+# --------------------------------------网站防火墙(防火墙栏目) --------------------------------------------- #
+def wafTask():
+    """每 10 分钟: 导入攻击日志、清理过期规则、告警推送、自学习、定时木马查杀"""
+    time.sleep(60)
+    while True:
+        try:
+            from utils.waf import store as waf_store
+            if waf_store.path('config.json').is_file():
+                from utils.waf import panel_hooks, service as waf_service
+                panel_hooks.install()
+                waf_service.task()
+        except Exception:
+            mw.writeFileLog(mw.getTracebackInfo())
+        time.sleep(600)
+
+
 def setDaemon(t):
     if sys.version_info.major == 3 and sys.version_info.minor >= 10:
         t.daemon = True
@@ -367,6 +383,9 @@ def run():
     rps = threading.Thread(target=restartPanelService)
     rps = setDaemon(rps)
     rps.start()
+
+    # 网站防火墙
+    setDaemon(threading.Thread(target=wafTask)).start()
 
     # 面板后台任务
     startPanelTask()
