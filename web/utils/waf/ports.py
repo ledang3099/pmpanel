@@ -114,11 +114,28 @@ def _label(lo, hi, proto):
     return '%s/%s' % (lo if lo == hi else '%d-%d' % (lo, hi), proto)
 
 
+def _exists(cmd):
+    """iptables -C: True (present), False (confirmed absent) or an error string (probe failed).
+
+    Exit code 1 means "no such rule"; anything else (bad parameters, xtables
+    lock, timeout, missing binary) says nothing about the rule."""
+    code, out = _run([cmd[0], '-C'] + cmd[2:])
+    if code == 0:
+        return True
+    if code == 1:
+        return False
+    return '检查规则失败(%d): %s' % (code, out.strip()[-160:])
+
+
 def _delete(kind, lo, hi, proto):
-    """Remove one block. Returns an error string or ''. A rule that is already gone counts as removed."""
+    """Remove one block. Returns an error string or ''. A rule confirmed absent counts as removed."""
     for cmd in _cmds(kind, lo, hi, proto, False):
-        if kind == 'iptables' and _run([cmd[0], '-C'] + cmd[2:])[0] != 0:
-            continue
+        if kind == 'iptables':
+            state = _exists(cmd)
+            if state is False:
+                continue
+            if state is not True:
+                return state
         code, out = _run(cmd)
         if code != 0:
             return out.strip()[-160:] or 'exit %d' % code
@@ -127,8 +144,12 @@ def _delete(kind, lo, hi, proto):
 
 def _add(kind, lo, hi, proto):
     for cmd in _cmds(kind, lo, hi, proto, True):
-        if kind == 'iptables' and _run([cmd[0], '-C'] + cmd[2:])[0] == 0:
-            continue
+        if kind == 'iptables':
+            state = _exists(cmd)
+            if state is True:
+                continue
+            if state is not False:
+                return state
         code, out = _run(cmd)
         if code != 0:
             return out.strip()[-160:] or 'exit %d' % code

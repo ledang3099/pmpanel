@@ -147,6 +147,63 @@ class WafScannerStaleTests(WafTestCase):
         self.assertEqual((site / 'shell.php').read_bytes(), b'innocent')
         self.assertEqual([p.name for p in site.iterdir() if p.name.startswith('.pm_waf')], [])
 
+    def test_metadata_write_failure_rolls_back(self):
+        site, roots, row = self._found()
+        with mock.patch.object(S.store, 'atomic_write', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                S.quarantine(row['id'], roots)
+        self.assertEqual((site / 'shell.php').read_bytes(), SHELL)
+        self.assertEqual(list(store.path('quarantine').iterdir()), [])
+        self.assertEqual([p.name for p in site.iterdir() if p.name.startswith('.pm_waf')], [])
+        self.assertEqual(S.results(status='found')['list'][0]['id'], row['id'])
+        S.quarantine(row['id'], roots)  # works once the disk is fine again
+        self.assertFalse((site / 'shell.php').exists())
+
+    def test_database_failure_rolls_back(self):
+        site, roots, row = self._found()
+        conn = store.db()
+        real = conn.execute
+
+        class Conn:
+            def __getattr__(self, name):
+                return getattr(conn, name)
+
+            def __enter__(self):
+                return conn.__enter__()
+
+            def __exit__(self, *a):
+                return conn.__exit__(*a)
+
+            def execute(self, sql, *a):
+                if sql.startswith("UPDATE scan SET status='quarantined'"):
+                    raise S.store.sqlite3.OperationalError('database is locked')
+                return real(sql, *a)
+        with self.assertRaises(Exception):
+            S.quarantine(row['id'], roots, Conn())
+        conn.close()
+        self.assertEqual((site / 'shell.php').read_bytes(), SHELL)
+        self.assertEqual(list(store.path('quarantine').iterdir()), [])
+        self.assertEqual(S.results(status='found')['list'][0]['id'], row['id'])
+
+    def test_unrecoverable_rollback_keeps_restorable_record(self):
+        site, roots, row = self._found()
+        real_move = S.shutil.move
+        calls = []
+
+        def move(src, dst):
+            calls.append(dst)
+            if dst == str(site / 'shell.php'):
+                raise OSError('cannot put back')
+            return real_move(src, dst)
+        with mock.patch.object(S.shutil, 'move', move), \
+                mock.patch.object(S.store, 'atomic_write', side_effect=[OSError('disk full'), None]):
+            with self.assertRaises(OSError):
+                S.quarantine(row['id'], roots)
+        rec = S.results(status='quarantined')['list']
+        self.assertEqual([r['id'] for r in rec], [row['id']])
+        S.restore(row['id'])
+        self.assertEqual((site / 'shell.php').read_bytes(), SHELL)
+
     def test_unchanged_file_still_works(self):
         site, roots, row = self._found()
         S.delete(row['id'], roots)

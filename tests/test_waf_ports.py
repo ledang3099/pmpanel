@@ -96,5 +96,60 @@ class WafPortTests(WafTestCase):
         self.assertNotIn('reload_pending', store.read_json('ports_applied.json'))
 
 
+class CodeFw:
+    """iptables stand-in: '-C' answers with probe_code, everything else succeeds."""
+
+    def __init__(self, probe_code):
+        self.probe_code = probe_code
+        self.calls = []
+
+    def __call__(self, cmd, timeout=30):
+        self.calls.append(' '.join(cmd))
+        if cmd[1] == '-C':
+            return self.probe_code, 'timeout' if self.probe_code == 124 else 'probe'
+        return 0, ''
+
+
+class WafIptablesProbeTests(WafTestCase):
+    def _sync(self, fw, data):
+        with mock.patch.object(PO, 'backend', return_value='iptables'), mock.patch.object(PO, '_run', fw), \
+                mock.patch.object(PO.shutil, 'which', return_value='/usr/sbin/x'):
+            return PO.sync(data, True, set())
+
+    def test_probe_failure_keeps_rule_for_retry(self):
+        for code in (124, 4, 2):
+            store.write_json('ports_applied.json', {'backend': 'iptables', 'rules': [[3306, 3306, 'tcp']]})
+            fw = CodeFw(code)
+            r = self._sync(fw, rules())
+            self.assertTrue(r['errors'], code)
+            self.assertEqual(r['removed'], [])
+            self.assertFalse(any(' -D ' in c for c in fw.calls))
+            self.assertEqual(store.read_json('ports_applied.json')['rules'], [[3306, 3306, 'tcp']])
+        # probe works again: rule present -> deleted
+        r = self._sync(CodeFw(0), rules())
+        self.assertFalse(r['errors'])
+        self.assertEqual(store.read_json('ports_applied.json')['rules'], [])
+
+    def test_confirmed_absent_counts_as_removed(self):
+        store.write_json('ports_applied.json', {'backend': 'iptables', 'rules': [[3306, 3306, 'tcp']]})
+        fw = CodeFw(1)
+        r = self._sync(fw, rules())
+        self.assertFalse(r['errors'])
+        self.assertFalse(any(' -D ' in c for c in fw.calls))
+        self.assertEqual(store.read_json('ports_applied.json')['rules'], [])
+
+    def test_probe_failure_on_add_is_retried(self):
+        fw = CodeFw(124)
+        r = self._sync(fw, rules('3306/TCP'))
+        self.assertTrue(r['errors'])
+        self.assertFalse(any(' -I ' in c for c in fw.calls))
+        state = store.read_json('ports_applied.json')
+        self.assertEqual(state['rules'], [])
+        fw = CodeFw(1)
+        r = self._sync(fw, rules('3306/TCP'))
+        self.assertFalse(r['errors'])
+        self.assertTrue(any(' -I ' in c for c in fw.calls))
+        self.assertEqual(store.read_json('ports_applied.json')['rules'], [[3306, 3306, 'tcp']])
+
 if __name__ == '__main__':
     unittest.main()

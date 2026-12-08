@@ -435,6 +435,39 @@ def _mark_stale(conn, rid):
         conn.execute("UPDATE scan SET status='stale' WHERE id=? AND status='found'", (rid,))
 
 
+def _undo_quarantine(conn, rid, path, tmp, qpath, meta):
+    """Quarantine failed half way: put the file back. If that is impossible, keep
+    a record the panel can restore from, so no file is left orphaned."""
+    src = qpath if os.path.lexists(qpath) else tmp
+    try:
+        if os.path.lexists(src) and not os.path.lexists(path):
+            shutil.move(src, path)
+            try:
+                os.chmod(path, meta['mode'])
+            except OSError:
+                pass
+        if os.path.lexists(path) and not os.path.lexists(src):
+            if os.path.lexists(qpath + '.json'):
+                os.unlink(qpath + '.json')
+            with conn:
+                conn.execute("UPDATE scan SET status='found', qpath=NULL WHERE id=?", (rid,))
+            return
+    except Exception:
+        pass
+    try:
+        if src != qpath and os.path.lexists(src):
+            shutil.move(src, qpath)
+        if os.path.lexists(qpath):
+            try:
+                store.atomic_write(qpath + '.json', json.dumps(meta), 0o600)
+            except Exception:
+                pass  # restore() falls back to the path stored in the database
+            with conn:
+                conn.execute("UPDATE scan SET status='quarantined', qpath=? WHERE id=?", (qpath, rid))
+    except Exception:
+        pass
+
+
 def quarantine(rid, roots, conn=None):
     own = conn is None
     conn = conn or store.db()
@@ -457,14 +490,13 @@ def quarantine(rid, roots, conn=None):
         meta = {'path': path, 'mode': stat.S_IMODE(st.st_mode), 'uid': st.st_uid, 'gid': st.st_gid}
         try:
             shutil.move(tmp, qpath)
-        except OSError:
-            if not os.path.lexists(path):
-                os.rename(tmp, path)
+            os.chmod(qpath, 0o600)
+            store.atomic_write(qpath + '.json', json.dumps(meta), 0o600)
+            with conn:
+                conn.execute("UPDATE scan SET status='quarantined', qpath=? WHERE id=?", (qpath, row['id']))
+        except Exception:
+            _undo_quarantine(conn, row['id'], path, tmp, qpath, meta)
             raise
-        os.chmod(qpath, 0o600)
-        store.atomic_write(qpath + '.json', json.dumps(meta), 0o600)
-        with conn:
-            conn.execute("UPDATE scan SET status='quarantined', qpath=? WHERE id=?", (qpath, row['id']))
     finally:
         if own:
             conn.close()
