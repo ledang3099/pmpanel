@@ -462,6 +462,7 @@ function wafTab_ports() {
                 var f = function (a) { return a.map(function (x) { return x[0] + (x[0] != x[1] ? '-' + x[1] : '') + '/' + x[2]; }).join(', ') || '无'; };
                 $('#ptOut').html('<div class="pm-box"><div>防火墙: ' + pmEsc(p.backend || '未检测到') + '</div><div>将新增: ' + pmEsc(f(p.add)) + '</div><div>将移除: ' + pmEsc(f(p['delete'])) + '</div>' +
                     (p.skipped.length ? '<div>跳过: ' + pmEsc(p.skipped.map(function (x) { return x.pattern + '(' + x.reason + ')'; }).join('; ')) + '</div>' : '') +
+                    (p.reload_pending ? '<div class="pm-alert warn">firewalld 有未生效的修改, 下次同步会重新执行 --reload</div>' : '') +
                     (p.errors && p.errors.length ? '<div class="pm-alert danger">' + pmEsc(p.errors.join('; ')) + '</div>' : '') + '</div>');
             };
             $('#ptPlan').on('click', function () { wafCall('ports_plan', {}, show); });

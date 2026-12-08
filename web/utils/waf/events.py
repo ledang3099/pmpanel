@@ -33,9 +33,21 @@ def _clean(row):
 
 
 def ingest(conn=None, now=None):
-    """Read new lines from events/*.jsonl (cursor per file). Returns rows added."""
+    """Read new lines from events/*.jsonl (cursor per file). Returns rows added.
+
+    The cursor is read, and rows inserted, under one process-wide lock, so the
+    page and the background task importing at the same time add each line once."""
     own = conn is None
     conn = conn or store.db()
+    try:
+        with store.lock('.ingest.lock'):
+            return _ingest(conn)
+    finally:
+        if own:
+            conn.close()
+
+
+def _ingest(conn):
     ev_dir = store.path('events')
     if not ev_dir.is_dir():
         return 0
@@ -77,8 +89,6 @@ def ingest(conn=None, now=None):
             cursor.pop(name)
     with conn:
         store.kv_set(conn, 'cursor', cursor)
-    if own:
-        conn.close()
     return added
 
 
@@ -203,6 +213,36 @@ def rule_hits(days=30, conn=None, now=None):
 def engine_stats():
     data = store.read_json('events/stats.json') or {}
     return data if isinstance(data, dict) else {}
+
+
+def blocked_between(start, end, stats=None, now=None):
+    """Blocked requests counted by the engine in the whole minutes [start, end).
+
+    Every block is counted, also those whose event was sampled out or throttled.
+    Returns None when the engine has not written per-minute counters recently
+    (old engine or not running): the caller then falls back to the event rows."""
+    now = int(now or time.time())
+    if stats is None:
+        p = store.path('events/stats.json')
+        try:
+            if now - p.stat().st_mtime > 120:
+                return None
+        except OSError:
+            return None
+        stats = engine_stats()
+    minutes = stats.get('minutes')
+    if not isinstance(minutes, dict):
+        return None
+    lo, hi = int(start) // 60, int(end) // 60
+    total = 0
+    for k, v in minutes.items():
+        try:
+            m, v = int(k), int(v)
+        except (TypeError, ValueError):
+            continue
+        if lo <= m < hi:
+            total += v
+    return total
 
 
 def stats(days=1, conn=None, now=None):

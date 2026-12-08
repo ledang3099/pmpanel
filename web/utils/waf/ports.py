@@ -37,13 +37,21 @@ def backend():
     return ''
 
 
-def protected_ports(panel_port=None, ssh_port=None):
+def protected_ports(*extra):
+    """22/80/443 plus any extra ports (ints or iterables of ints): never blocked."""
     ports = set(ALWAYS_PROTECTED)
-    for p in (panel_port, ssh_port):
+    stack = list(extra)
+    while stack:
+        p = stack.pop()
+        if isinstance(p, (set, list, tuple, frozenset)):
+            stack.extend(p)
+            continue
         try:
-            ports.add(int(p))
+            p = int(p)
         except (TypeError, ValueError):
-            pass
+            continue
+        if 0 < p < 65536:
+            ports.add(p)
     return ports
 
 
@@ -57,8 +65,11 @@ def expand(pattern):
     return lo, hi, protos
 
 
-def plan(data, protected):
-    """Desired port blocks: list of (lo, hi, proto, rule_id) and skipped list."""
+def plan(data, protected=()):
+    """Desired port blocks: list of (lo, hi, proto, rule_id) and skipped list.
+
+    The fixed ports are always protected, whatever the caller passes."""
+    protected = protected_ports(protected)
     want, skipped = [], []
     for r in data.get('port', []):
         if not r.get('on') or r.get('mode') != 'block':
@@ -99,48 +110,105 @@ def _cmds(kind, lo, hi, proto, add):
     return []
 
 
-def sync(data, enforce, protected, dry_run=False):
-    """Make the system firewall match the enabled port rules."""
+def _label(lo, hi, proto):
+    return '%s/%s' % (lo if lo == hi else '%d-%d' % (lo, hi), proto)
+
+
+def _delete(kind, lo, hi, proto):
+    """Remove one block. Returns an error string or ''. A rule that is already gone counts as removed."""
+    for cmd in _cmds(kind, lo, hi, proto, False):
+        if kind == 'iptables' and _run([cmd[0], '-C'] + cmd[2:])[0] != 0:
+            continue
+        code, out = _run(cmd)
+        if code != 0:
+            return out.strip()[-160:] or 'exit %d' % code
+    return ''
+
+
+def _add(kind, lo, hi, proto):
+    for cmd in _cmds(kind, lo, hi, proto, True):
+        if kind == 'iptables' and _run([cmd[0], '-C'] + cmd[2:])[0] == 0:
+            continue
+        code, out = _run(cmd)
+        if code != 0:
+            return out.strip()[-160:] or 'exit %d' % code
+    return ''
+
+
+def _persist_iptables():
+    import os
+    for path in ('/etc/iptables/rules.v4', '/etc/sysconfig/iptables'):
+        if os.path.isdir(os.path.dirname(path)) and shutil.which('iptables-save'):
+            code, out = _run(['iptables-save'])
+            if code == 0:
+                store.atomic_write(path, out, 0o600)
+            break
+
+
+def sync(data, enforce, protected=(), dry_run=False):
+    """Make the system firewall match the enabled port rules.
+
+    ports_applied.json lists the blocks this module put in place. A block whose
+    removal failed stays listed, so the next sync removes it again. With
+    firewalld, permanent changes only take effect after --reload: when the
+    reload fails the state is saved with reload_pending and the error returned;
+    the next sync retries the reload.
+    """
     kind = backend()
     applied = store.read_json('ports_applied.json', {}) or {}
     current = {tuple(x[:3]) for x in applied.get('rules', [])}
+    partial = {tuple(x[:3]) for x in applied.get('partial', [])} - current
     want, skipped = plan(data, protected) if enforce else ([], [])
     want_set = {(lo, hi, proto) for lo, hi, proto, _ in want}
-    to_add = sorted(want_set - current)
-    to_del = sorted(current - want_set) if applied.get('backend') in (kind, None, '') else []
-    result = {'backend': kind, 'add': to_add, 'delete': to_del, 'skipped': skipped, 'errors': []}
+    same_backend = applied.get('backend') in (kind, None, '')
+    to_add = sorted(want_set - current) if same_backend else sorted(want_set)
+    to_del = sorted((current | partial) - want_set) if same_backend else []
+    reload_pending = bool(applied.get('reload_pending')) and kind == 'firewalld'
+    result = {'backend': kind, 'add': to_add, 'delete': to_del, 'skipped': skipped, 'errors': [],
+              'added': [], 'removed': [], 'failed': [], 'reload_pending': reload_pending}
     if dry_run:
         return result
     if (to_add or to_del) and not kind:
         result['errors'].append('未检测到正在运行的系统防火墙(ufw/firewalld/iptables)')
         return result
-    done = set(current)
-    for lo, hi, proto in to_del:
-        for cmd in _cmds(kind, lo, hi, proto, False):
-            _run(cmd)
-        done.discard((lo, hi, proto))
-    for lo, hi, proto in to_add:
-        ok = True
-        for cmd in _cmds(kind, lo, hi, proto, True):
-            if kind == 'iptables':
-                check = [cmd[0], '-C'] + cmd[2:]
-                if _run(check)[0] == 0:
-                    continue
-            code, out = _run(cmd)
-            if code != 0:
-                ok = False
-                result['errors'].append('%d-%d/%s: %s' % (lo, hi, proto, out.strip()[-160:]))
-        if ok:
-            done.add((lo, hi, proto))
-    if kind == 'firewalld':
-        _run(['firewall-cmd', '--reload'])
-    if kind == 'iptables':
-        for path, binary in (('/etc/iptables/rules.v4', 'iptables-save'), ('/etc/sysconfig/iptables', 'iptables-save')):
-            import os
-            if os.path.isdir(os.path.dirname(path)) and shutil.which(binary):
-                code, out = _run([binary])
-                if code == 0:
-                    store.atomic_write(path, out, 0o600)
-                break
-    store.write_json('ports_applied.json', {'backend': kind, 'rules': [list(x) for x in sorted(done)]})
+    if not same_backend and applied.get('rules'):
+        result['errors'].append('系统防火墙已从 %s 切换为 %s, 旧规则请手动清理: %s' % (
+            applied.get('backend'), kind, ', '.join(_label(*x) for x in sorted(current))))
+    done = set(current) if same_backend else set()
+    failed_add = set()
+    for rule in to_del:
+        err = _delete(kind, *rule)
+        if err:
+            if rule in partial:
+                failed_add.add(rule)
+            result['failed'].append({'rule': _label(*rule), 'op': 'delete', 'error': err})
+            result['errors'].append('移除 %s 失败: %s' % (_label(*rule), err))
+        else:
+            done.discard(rule)
+            result['removed'].append(rule)
+    for rule in to_add:
+        err = _add(kind, *rule)
+        if err:
+            # not applied: retried next time; kept in "partial" so a later removal cleans up what did go in
+            failed_add.add(rule)
+            result['failed'].append({'rule': _label(*rule), 'op': 'add', 'error': err})
+            result['errors'].append('添加 %s 失败: %s' % (_label(*rule), err))
+        else:
+            done.add(rule)
+            result['added'].append(rule)
+    state = {'backend': kind, 'rules': [list(x) for x in sorted(done)]}
+    if failed_add:
+        state['partial'] = [list(x) for x in sorted(failed_add - done)]
+    if kind == 'firewalld' and (result['added'] or result['removed'] or result['failed'] or reload_pending):
+        code, out = _run(['firewall-cmd', '--reload'])
+        if code != 0:
+            state['reload_pending'] = True
+            result['reload_pending'] = True
+            result['errors'].append('firewall-cmd --reload 失败, 规则已写入永久配置但未生效: ' + out.strip()[-160:])
+            result['added'], result['removed'] = [], []
+        else:
+            result['reload_pending'] = False
+    if kind == 'iptables' and (result['added'] or result['removed']):
+        _persist_iptables()
+    store.write_json('ports_applied.json', state)
     return result

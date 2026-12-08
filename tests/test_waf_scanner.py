@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest import mock
 
 from waf_helper import WafTestCase
 
@@ -87,6 +88,69 @@ class WafScannerTests(WafTestCase):
             with self.assertRaises(ValueError):
                 S.update_config(S.load_config(), bad)
 
+
+class WafScannerStaleTests(WafTestCase):
+    def _found(self):
+        site = self.tmp / 'site'
+        site.mkdir(exist_ok=True)
+        (site / 'shell.php').write_bytes(SHELL)
+        roots = {'a.test': str(site)}
+        S.scan(roots)
+        return site, roots, S.results()['list'][0]
+
+    def test_changed_content_is_refused(self):
+        site, roots, row = self._found()
+        (site / 'shell.php').write_bytes(SHELL.replace(b'x', b'y'))  # same size, other content
+        for fn in (S.quarantine, S.delete):
+            with self.assertRaises(ValueError):
+                fn(row['id'], roots)
+        self.assertTrue((site / 'shell.php').exists())
+        self.assertEqual(S.results(status='found')['list'], [])  # marked stale
+
+    def test_replaced_by_symlink_or_other_size_is_refused(self):
+        site, roots, row = self._found()
+        target = site / 'index.php'
+        target.write_bytes(SHELL)
+        (site / 'shell.php').unlink()
+        os.symlink(str(target), str(site / 'shell.php'))
+        with self.assertRaises(ValueError):
+            S.delete(row['id'], roots)
+        self.assertTrue(target.exists())
+        site2, roots2, row2 = self._found_other()
+        (site2 / 'b.php').write_bytes(SHELL + b' ')
+        with self.assertRaises(ValueError):
+            S.quarantine(row2['id'], roots2)
+        self.assertTrue((site2 / 'b.php').exists())
+
+    def _found_other(self):
+        site = self.tmp / 'site2'
+        site.mkdir()
+        (site / 'b.php').write_bytes(SHELL)
+        roots = {'b.test': str(site)}
+        S.scan(roots)
+        row = next(r for r in S.results()['list'] if r['path'].endswith('b.php'))
+        return site, roots, row
+
+    def test_swap_between_check_and_move_is_put_back(self):
+        site, roots, row = self._found()
+        real = S._identity
+
+        def swap(path, r):
+            ident = real(path, r)
+            os.unlink(path)
+            with open(path, 'wb') as f:
+                f.write(b'innocent')
+            return ident
+        with mock.patch.object(S, '_identity', swap):
+            with self.assertRaises(ValueError):
+                S.delete(row['id'], roots)
+        self.assertEqual((site / 'shell.php').read_bytes(), b'innocent')
+        self.assertEqual([p.name for p in site.iterdir() if p.name.startswith('.pm_waf')], [])
+
+    def test_unchanged_file_still_works(self):
+        site, roots, row = self._found()
+        S.delete(row['id'], roots)
+        self.assertFalse((site / 'shell.php').exists())
 
 if __name__ == '__main__':
     unittest.main()

@@ -178,7 +178,8 @@ def _nets(rule_list, now, with_mode):
     return out
 
 
-def compile_policy(cfg, sites, data, geo_ready=False, now=None):
+def compile_policy(cfg, sites, data, geo_ready=False, now=None, aliases=None):
+    """aliases: {bound domain: site name} (subdirectory bindings use the parent site's policy)."""
     now = int(now or time.time())
     rules = {}
     for rtype in R.REGEX_TYPES:
@@ -217,6 +218,10 @@ def compile_policy(cfg, sites, data, geo_ready=False, now=None):
             'body': bool(cfg['inspect_body']),
             'exempt': list(entry.get('exempt') or []),
         }
+    alias = {}
+    for dom, parent in sorted((aliases or {}).items()):
+        if parent in out_sites and dom not in out_sites and isinstance(dom, str) and 0 < len(dom) <= 255:
+            alias[dom] = parent
     unban = {ip: int(t) for ip, t in (cfg.get('unban') or {}).items() if int(t) > now - 31 * 86400}
     return {
         'ver': now,
@@ -233,6 +238,7 @@ def compile_policy(cfg, sites, data, geo_ready=False, now=None):
         'rules': rules,
         'freq': freq,
         'sites': out_sites,
+        'alias': alias,
     }
 
 

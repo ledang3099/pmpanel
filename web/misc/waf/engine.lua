@@ -120,6 +120,10 @@ end
 
 local function count(name)
     dict_stat:incr(today() .. ":" .. name, 1, 0, 3 * 86400)
+    if name == "block" then
+        -- per-minute block counter (every blocked request, unlike the sampled event log): attack-peak alerts
+        dict_stat:incr("m:" .. math.floor(ngx.time() / 60), 1, 0, 1800)
+    end
 end
 
 local function record(ev)
@@ -148,14 +152,18 @@ function M.flush()
 end
 
 local function write_stats()
-    local out = {}
+    local out, minutes = {}, {}
     for _, key in ipairs(dict_stat:get_keys(0)) do
         local day, name = key:match("^(%d+%-%d+%-%d+):(%a+)$")
         if day then
             out[day] = out[day] or {}
             out[day][name] = dict_stat:get(key)
+        else
+            local minute = key:match("^m:(%d+)$")
+            if minute then minutes[minute] = dict_stat:get(key) end
         end
     end
+    out.minutes = minutes
     local data = cjson.encode(out)
     if not data then return end
     local tmp = EVENTS .. "/.stats.tmp"
@@ -316,6 +324,14 @@ local function check()
     if not policy or not policy.on or ngx.is_subrequest then return nil end
     local site = ngx.var.server_name or ""
     local sp = policy.sites[site]
+    if not sp and policy.alias then
+        -- subdirectory bindings have their own server block: use the parent site's policy
+        local parent = policy.alias[site]
+        if parent then
+            site = parent
+            sp = policy.sites[parent]
+        end
+    end
     if not sp then return nil end
     count("req")
     local ip = ngx.var.remote_addr or ""

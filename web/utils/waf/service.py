@@ -44,6 +44,9 @@ class Panel(object):
     def protected_ports(self):
         return set()
 
+    def site_aliases(self):
+        return {}
+
 
 _panel = Panel()
 _scan_thread = None
@@ -64,11 +67,30 @@ def geo_ready(data):
     return any(r.get('on') for r in data.get('region', [])) and store.path('geo.json').is_file()
 
 
+def _aliases():
+    try:
+        return _panel.site_aliases() or {}
+    except Exception:
+        return {}
+
+
+def refresh_aliases():
+    """Re-publish when subdirectory bindings changed since the last compile."""
+    active = store.read_json('run/active.json') or {}
+    if not isinstance(active, dict) or not active.get('sites'):
+        return False
+    want = {d: s for d, s in _aliases().items() if s in active['sites'] and d not in active['sites']}
+    if want == (active.get('alias') or {}):
+        return False
+    publish()
+    return True
+
+
 def publish(cfg=None, sites=None, data=None):
     cfg = cfg or P.load_config()
     sites = sites if sites is not None else P.load_sites()
     data = data or R.load()
-    compiled = P.compile_policy(cfg, sites, data, geo_ready(data))
+    compiled = P.compile_policy(cfg, sites, data, geo_ready(data), aliases=_aliases())
     D.publish(compiled)
     return compiled
 
@@ -269,6 +291,7 @@ def task(now=None):
             A.dispatch(acfg, '防火墙规则已自动回滚', '误报率 %.1f%%, 已回滚到稳定版本 #%d' % (
                 lrep['rollback']['fp_rate'] * 100, lrep['rollback']['version']), 'high', 'rollback',
                 panel=_panel.notify, conn=conn, now=now)
+        report['alias_refreshed'] = refresh_aliases()
         _scheduled_scan(now)
     finally:
         conn.close()
@@ -278,21 +301,29 @@ def task(now=None):
 def _alerts(acfg, conn, now):
     if not acfg.get('channels'):
         return
-    last = int(store.kv_get(conn, 'alert_scan', now - 600) or now - 600)
+    # whole minutes, so consecutive runs never count the same minute twice
+    cut = now - now % 60
+    last = int(store.kv_get(conn, 'alert_scan', cut - 600) or cut - 600)
     with conn:
-        store.kv_set(conn, 'alert_scan', now)
-    n = conn.execute("SELECT COUNT(*) FROM events WHERE time>? AND action IN ('block','ban')", (last,)).fetchone()[0]
+        store.kv_set(conn, 'alert_scan', cut)
+    sampled = conn.execute("SELECT COUNT(*) FROM events WHERE time>=? AND time<? AND action IN ('block','ban')",
+                           (last, cut)).fetchone()[0]
+    counted = E.blocked_between(last, cut, now=now)
+    n = sampled if counted is None else max(counted, sampled)
+    mins = max(1, (cut - last) // 60)
     if n >= int(acfg.get('attack_peak', 100)):
-        top = conn.execute("SELECT ip, COUNT(*) AS c FROM events WHERE time>? AND action IN ('block','ban') "
-                           "GROUP BY ip ORDER BY c DESC LIMIT 5", (last,)).fetchall()
-        body = '最近 10 分钟拦截 %d 次攻击\n' % n + '\n'.join('- %s: %d 次' % (r['ip'], r['c']) for r in top)
+        top = conn.execute("SELECT ip, COUNT(*) AS c FROM events WHERE time>=? AND time<? AND action IN ('block','ban') "
+                           "GROUP BY ip ORDER BY c DESC LIMIT 5", (last, cut)).fetchall()
+        body = '最近 %d 分钟拦截 %d 次攻击\n' % (mins, n) + '\n'.join('- %s: %d 次' % (r['ip'], r['c']) for r in top)
+        if top and counted is not None:
+            body += '\n(IP 排行来自攻击日志, 日志有抽样, 次数可能偏低)'
         A.dispatch(acfg, '网站遭受攻击高峰', body, 'high', 'attack', panel=_panel.notify, conn=conn, now=now)
-    for r in conn.execute("SELECT ip, COUNT(*) AS c, COUNT(DISTINCT rule_type) AS k FROM events WHERE time>? "
-                          "AND action IN ('block','ban') GROUP BY ip HAVING c>=50", (last,)).fetchall():
+    for r in conn.execute("SELECT ip, COUNT(*) AS c, COUNT(DISTINCT rule_type) AS k FROM events WHERE time>=? AND time<? "
+                          "AND action IN ('block','ban') GROUP BY ip HAVING c>=50", (last, cut)).fetchall():
         A.dispatch(acfg, '高频攻击 IP %s' % r['ip'], '%d 次攻击, %d 种类型' % (r['c'], r['k']), 'warn', 'attack',
                    panel=_panel.notify, conn=conn, now=now)
     if n:
-        A.dispatch(acfg, '网站防火墙摘要', '最近 10 分钟拦截 %d 次' % n, 'info', 'digest',
+        A.dispatch(acfg, '网站防火墙摘要', '最近 %d 分钟拦截 %d 次' % (mins, n), 'info', 'digest',
                    panel=_panel.notify, conn=conn, now=now)
     push = acfg.get('push') or {}
     fmt = push.get('format', 'markdown')

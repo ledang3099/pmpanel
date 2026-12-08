@@ -391,10 +391,11 @@ def _ports_plan():
 def _ports_sync():
     cfg = P.load_config()
     r = PO.sync(R.load(), cfg['ports_enforce'], SV.panel().protected_ports())
-    SV.panel().write_log('同步端口规则到系统防火墙: 新增 %d, 移除 %d' % (len(r['add']), len(r['delete'])))
+    SV.panel().write_log('同步端口规则到系统防火墙: 新增 %d, 移除 %d, 失败 %d' % (
+        len(r['added']), len(r['removed']), len(r['failed'])))
     if r['errors']:
         return fail('; '.join(r['errors'][:5]))
-    return ok('端口规则已同步(新增 %d, 移除 %d)' % (len(r['add']), len(r['delete'])), r)
+    return ok('端口规则已同步(新增 %d, 移除 %d)' % (len(r['added']), len(r['removed'])), r)
 
 
 # ----------------------------------------------------------------- logs & stats

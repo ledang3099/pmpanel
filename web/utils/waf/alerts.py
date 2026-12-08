@@ -3,13 +3,14 @@
 import base64
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import re
 import socket
+import ssl
 import time
 import urllib.parse
-import urllib.request
 
 from . import store
 
@@ -61,6 +62,31 @@ def _bool(v):
     return v in (True, 1, '1', 'true', 'on')
 
 
+def _global(ip):
+    addr = ipaddress.ip_address(ip.split('%', 1)[0])
+    if addr.version == 6 and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return addr.is_global
+
+
+def resolve_public(host, port=443):
+    """Resolve once and return the addresses, all of which must be public."""
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        raise AlertError('无法解析 Webhook 域名: %s' % host)
+    addrs = []
+    for info in infos:
+        ip = info[4][0]
+        if not _global(ip):
+            raise AlertError('Webhook 地址指向内网或保留地址, 已拒绝')
+        if ip not in addrs:
+            addrs.append(ip)
+    if not addrs:
+        raise AlertError('无法解析 Webhook 域名: %s' % host)
+    return addrs
+
+
 def check_url(url, resolve=True):
     """Webhook URLs must be https and point to public addresses (no SSRF into the LAN)."""
     url = str(url or '').strip()
@@ -68,14 +94,7 @@ def check_url(url, resolve=True):
     if p.scheme != 'https' or not p.hostname or len(url) > 500 or p.username or p.password:
         raise AlertError('Webhook 地址必须是 https:// 开头的公网地址')
     if resolve:
-        try:
-            infos = socket.getaddrinfo(p.hostname, p.port or 443, proto=socket.IPPROTO_TCP)
-        except socket.gaierror:
-            raise AlertError('无法解析 Webhook 域名: %s' % p.hostname)
-        for info in infos:
-            addr = ipaddress.ip_address(info[4][0])
-            if not addr.is_global:
-                raise AlertError('Webhook 地址指向内网或保留地址, 已拒绝')
+        resolve_public(p.hostname, p.port or 443)
     return url
 
 
@@ -138,25 +157,53 @@ def dingtalk_url(url, secret, now_ms=None):
     return url + ('&' if '?' in url else '?') + 'timestamp=%s&sign=%s' % (ts, urllib.parse.quote_plus(sign))
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect could lead the request into the LAN after the address check."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+class PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connects to an address that was already checked, while TLS still uses
+    the host name (SNI and certificate verification), so a second DNS answer
+    cannot point the request somewhere else."""
+
+    def __init__(self, host, ip, port=443, timeout=10, context=None):
+        super().__init__(host, port, timeout=timeout, context=context or ssl.create_default_context())
+        self._pinned_ip = ip
+
+    def connect(self):
+        sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
-def http_post(url, payload, timeout=10):
-    check_url(url)
-    req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-                                 headers={'Content-Type': 'application/json'}, method='POST')
-    opener = urllib.request.build_opener(_NoRedirect())
-    with opener.open(req, timeout=timeout) as resp:
-        body = resp.read(4096).decode('utf-8', 'replace')
-    try:
-        data = json.loads(body)
-    except ValueError:
-        return True, body[:200]
-    code = data.get('errcode', 0)
-    return code in (0, '0'), data.get('errmsg', 'ok') if isinstance(data, dict) else 'ok'
+def http_post(url, payload, timeout=10, connection=PinnedHTTPSConnection):
+    url = check_url(url, resolve=False)
+    p = urllib.parse.urlsplit(url)
+    port = p.port or 443
+    addrs = resolve_public(p.hostname, port)
+    path = (p.path or '/') + ('?' + p.query if p.query else '')
+    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    last = None
+    for ip in addrs[:4]:
+        conn = connection(p.hostname, ip, port, timeout=timeout)
+        try:
+            conn.request('POST', path, body=body, headers={'Content-Type': 'application/json',
+                                                           'User-Agent': 'pmpanel-waf'})
+            resp = conn.getresponse()
+            status = resp.status
+            text = resp.read(4096).decode('utf-8', 'replace')
+        except OSError as e:
+            last = e
+            continue
+        finally:
+            conn.close()
+        # redirects are not followed: they could lead the request into the LAN
+        if status >= 300:
+            return False, 'HTTP %d' % status
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return True, text[:200]
+        if not isinstance(data, dict):
+            return True, 'ok'
+        code = data.get('errcode', 0)
+        return code in (0, '0'), data.get('errmsg', 'ok')
+    raise AlertError('Webhook 连接失败: %s' % last)
 
 
 def to_text(body):

@@ -96,6 +96,22 @@ def fail(msg, data=None):
     return mw.returnData(False, msg, data)
 
 
+def parsePorts(text, ignore_match=True):
+    '''从 sshd 配置文本或 sshd -T 输出中取出所有 Port, 去重保序'''
+    ports = []
+    for line in (text or '').splitlines():
+        line = line.strip()
+        if ignore_match and re.match(r'^Match\s', line, re.I):
+            break
+        m = re.match(r'^port\s+(\d{1,5})\s*$', line, re.I) or \
+            re.match(r'^listenaddress\s+(?:\[[0-9a-f:.]+\]|[^\s:]+):(\d{1,5})(?:\s|$)', line, re.I)
+        if m:
+            p = int(m.group(1))
+            if 0 < p < 65536 and p not in ports:
+                ports.append(p)
+    return ports
+
+
 class SshManage(object):
 
     __instance = None
@@ -238,6 +254,36 @@ class SshManage(object):
                         conf.setdefault(key, parts[1])
                 return conf
         return self.parseFiles()
+
+    def ports(self):
+        '''所有生效的 SSH 端口(sshd -T 的每一行 port; 失败时按配置文件和 Include 解析)'''
+        found = []
+        sshd = self.sshdBin()
+        if sshd:
+            self._ensurePrivsepDir()
+            code, out, _ = run([sshd, '-T'])
+            if code == 0 and out:
+                found = parsePorts(out, ignore_match=False)
+        if not found:
+            found = parsePorts('\n'.join(self.configLines()))
+        return found or [22]
+
+    def configLines(self):
+        '''主配置与 Include 文件按 sshd 读取顺序展开后的行'''
+        import glob
+        main = mw.readFile(SSHD_CONFIG) or ''
+        order = []
+        for line in main.splitlines():
+            m = re.match(r'^\s*Include\s+(.+)$', line, re.I)
+            if m:
+                for pattern in m.group(1).split():
+                    if not pattern.startswith('/'):
+                        pattern = '/etc/ssh/' + pattern
+                    for f in sorted(glob.glob(pattern)):
+                        order.extend((mw.readFile(f) or '').splitlines())
+            else:
+                order.append(line)
+        return order
 
     def configFiles(self):
         files = [SSHD_CONFIG]

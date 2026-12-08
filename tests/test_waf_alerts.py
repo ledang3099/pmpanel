@@ -1,7 +1,9 @@
 import base64
 import hashlib
 import hmac
+import time
 import unittest
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from waf_helper import WafTestCase
@@ -73,6 +75,90 @@ class WafAlertTests(WafTestCase):
             self.assertTrue(A.status_body(s, fmt))
             self.assertTrue(A.deter_body(s, fmt))
 
+
+class FakeResp:
+    def __init__(self, status, body=b'{"errcode":0}'):
+        self.status, self.body = status, body
+
+    def read(self, n):
+        return self.body[:n]
+
+
+class FakeConn:
+    seen = []
+    status = 200
+
+    def __init__(self, host, ip, port=443, timeout=10):
+        FakeConn.seen.append((host, ip, port))
+
+    def request(self, method, path, body=None, headers=None):
+        self.path = path
+
+    def getresponse(self):
+        return FakeResp(FakeConn.status)
+
+    def close(self):
+        pass
+
+
+class WafWebhookPinTests(WafTestCase):
+    def test_connects_to_the_checked_address(self):
+        answers = [[(2, 1, 6, '', ('93.184.216.34', 443))], [(2, 1, 6, '', ('127.0.0.1', 443))]]
+        FakeConn.seen, FakeConn.status = [], 200
+        with mock.patch.object(A.socket, 'getaddrinfo', side_effect=answers):
+            ok, msg = A.http_post('https://hooks.example.com/h?k=1', {'a': 1}, connection=FakeConn)
+        self.assertTrue(ok)
+        self.assertEqual(FakeConn.seen, [('hooks.example.com', '93.184.216.34', 443)])
+
+    def test_private_answer_and_redirect_rejected(self):
+        with mock.patch.object(A.socket, 'getaddrinfo', return_value=[(10, 1, 6, '', ('::ffff:10.0.0.1', 443, 0, 0))]):
+            with self.assertRaises(A.AlertError):
+                A.http_post('https://hooks.example.com/h', {}, connection=FakeConn)
+        FakeConn.status = 302
+        with mock.patch.object(A.socket, 'getaddrinfo', return_value=[(2, 1, 6, '', ('93.184.216.34', 443))]):
+            ok, msg = A.http_post('https://hooks.example.com/h', {}, connection=FakeConn)
+        self.assertFalse(ok)
+        self.assertIn('302', msg)
+        FakeConn.status = 200
+
+    def test_pinned_connection_keeps_hostname_for_tls(self):
+        conn = A.PinnedHTTPSConnection('hooks.example.com', '93.184.216.34')
+        self.assertEqual(conn.host, 'hooks.example.com')
+        self.assertTrue(conn._context.check_hostname)
+        wrapped = {}
+
+        class Ctx:
+            check_hostname = True
+
+            def wrap_socket(self, sock, server_hostname=None):
+                wrapped['sni'] = server_hostname
+                return sock
+        conn._context = Ctx()
+        with mock.patch.object(A.socket, 'create_connection', return_value='sock') as cc:
+            conn.connect()
+        cc.assert_called_once_with(('93.184.216.34', 443), conn.timeout)
+        self.assertEqual(wrapped['sni'], 'hooks.example.com')
+
+
+class WafPeakTests(WafTestCase):
+    def test_attack_peak_uses_engine_counters(self):
+        from utils.waf import service as SV
+        sent = []
+        now = int(time.time())
+        cut = now - now % 60
+        store.ensure()
+        store.path('events').mkdir(exist_ok=True)
+        store.write_json('events/stats.json', {'minutes': {str(cut // 60 - 3): 150, str(cut // 60): 999}})
+        conn = store.db()
+        acfg = dict(A.load_config(), channels=[{'type': 'webhook', 'on': True, 'url': 'https://h.example.com/'}],
+                    attack_peak=100, min_level='info')
+        with mock.patch.object(A, 'dispatch', lambda cfg, title, body, *a, **k: sent.append((title, body))):
+            SV._alerts(acfg, conn, now)
+        conn.close()
+        titles = [t for t, _ in sent]
+        self.assertIn('网站遭受攻击高峰', titles)
+        body = dict(sent)['网站遭受攻击高峰']
+        self.assertIn('拦截 150 次', body)
 
 if __name__ == '__main__':
     unittest.main()

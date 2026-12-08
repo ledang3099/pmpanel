@@ -21,6 +21,23 @@ class PanelHooks(service.Panel):
         rows = mw.M('sites').field('name,path').order('name').select() or []
         return {r['name']: r['path'] for r in rows if isinstance(r, dict) and r.get('name')}
 
+    def site_aliases(self):
+        """{subdirectory binding domain: site name}, joined on binding.pid = sites.id."""
+        sites = mw.M('sites').field('id,name').select() or []
+        names = {int(r['id']): r['name'] for r in sites if isinstance(r, dict) and r.get('name')}
+        out = {}
+        for r in mw.M('binding').field('pid,domain').select() or []:
+            if not isinstance(r, dict):
+                continue
+            try:
+                parent = names.get(int(r.get('pid')))
+            except (TypeError, ValueError):
+                continue
+            dom = str(r.get('domain') or '').strip()
+            if parent and dom:
+                out[dom] = parent
+        return out
+
     def make_lua(self):
         mw.opLuaMakeAll()
 
@@ -62,10 +79,18 @@ class PanelHooks(service.Panel):
         return False, '未知渠道'
 
     def protected_ports(self):
+        """Panel port and every port sshd listens on (sshd -T, Include-aware fallback)."""
         ports = set()
-        for fn in (mw.getPanelPort, mw.getSSHPort):
+        try:
+            ports.add(int(mw.getPanelPort()))
+        except Exception:
+            pass
+        try:
+            from utils.ssh_manage import SshManage
+            ports.update(SshManage.instance().ports())
+        except Exception:
             try:
-                ports.add(int(fn()))
+                ports.add(int(mw.getSSHPort()))
             except Exception:
                 pass
         return ports
@@ -79,3 +104,12 @@ def install():
     if not _installed:
         service.set_panel(PanelHooks())
         _installed = True
+
+
+def bindings_changed():
+    """Called after a subdirectory binding is added or removed: bound domains follow the parent site's policy."""
+    try:
+        install()
+        service.refresh_aliases()
+    except Exception:
+        pass

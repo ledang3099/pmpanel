@@ -302,7 +302,7 @@ def scan(roots, quick=False, cfg=None, now=None, auto_quarantine=None, threshold
                         scanned_paths.append(full)
                         score, reasons, md5 = analyze(full, data, st.st_mtime, now, custom, blacklist)
                         with conn:
-                            conn.execute("DELETE FROM scan WHERE path=? AND status='found'", (full,))
+                            conn.execute("DELETE FROM scan WHERE path=? AND status IN ('found','stale')", (full,))
                         lvl = level_of(score)
                         if not lvl or whitelisted(cfg, full, md5):
                             continue
@@ -372,6 +372,69 @@ def _inside(path, roots):
                for r in roots.values())
 
 
+class StaleError(ValueError):
+    pass
+
+
+def _identity(path, row):
+    """Open without following links and check the file is still the one that was scanned.
+
+    Returns (dev, ino, size, mtime_ns). Raises StaleError when it changed."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
+    except OSError:
+        raise StaleError('文件已变化或不存在, 请重新扫描')
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (row['size'] is not None and st.st_size != int(row['size'])):
+            raise StaleError('文件已变化, 请重新扫描')
+        h = hashlib.md5()
+        left = st.st_size
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 20))
+            if not chunk:
+                break
+            h.update(chunk)
+            left -= len(chunk)
+        if h.hexdigest() != row['md5']:
+            raise StaleError('文件内容已变化, 请重新扫描')
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+    finally:
+        os.close(fd)
+
+
+def _claim(path, row, roots):
+    """Verify the scanned file and atomically move it aside in its own directory.
+
+    The rename is checked against the verified inode, so a file swapped in between
+    the check and the move is put back and refused. Returns the temporary path."""
+    if not _inside(path, roots) or os.path.islink(path):
+        raise ValueError('文件不存在或不在站点目录内')
+    ident = _identity(path, row)
+    tmp = os.path.join(os.path.dirname(path), '.pm_waf_%d_%s.tmp' % (row['id'], os.urandom(4).hex()))
+    os.rename(path, tmp)
+    st = os.lstat(tmp)
+    same = stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) == ident
+    if same:
+        # inode numbers can be reused: the moved file must still hash the same
+        try:
+            same = _identity(tmp, row) == ident
+        except StaleError:
+            same = False
+    if not same:
+        try:
+            if not os.path.lexists(path):
+                os.rename(tmp, path)
+        finally:
+            raise StaleError('文件在操作过程中被替换, 已放回, 请重新扫描')
+    return tmp, st
+
+
+def _mark_stale(conn, rid):
+    with conn:
+        conn.execute("UPDATE scan SET status='stale' WHERE id=? AND status='found'", (rid,))
+
+
 def quarantine(rid, roots, conn=None):
     own = conn is None
     conn = conn or store.db()
@@ -386,9 +449,18 @@ def quarantine(rid, roots, conn=None):
         qdir = store.path('quarantine')
         os.chmod(str(qdir), 0o700)
         qpath = str(qdir / ('%d_%s.q' % (row['id'], row['md5'])))
-        st = os.lstat(path)
+        try:
+            tmp, st = _claim(path, row, roots)
+        except StaleError:
+            _mark_stale(conn, row['id'])
+            raise
         meta = {'path': path, 'mode': stat.S_IMODE(st.st_mode), 'uid': st.st_uid, 'gid': st.st_gid}
-        shutil.move(path, qpath)
+        try:
+            shutil.move(tmp, qpath)
+        except OSError:
+            if not os.path.lexists(path):
+                os.rename(tmp, path)
+            raise
         os.chmod(qpath, 0o600)
         store.atomic_write(qpath + '.json', json.dumps(meta), 0o600)
         with conn:
@@ -448,8 +520,13 @@ def delete(rid, roots, conn=None):
             path = row['path']
             if not _inside(path, roots) or os.path.islink(path):
                 raise ValueError('文件不在站点目录内')
-            if os.path.isfile(path):
-                os.unlink(path)
+            if os.path.lexists(path):
+                try:
+                    tmp, _ = _claim(path, row, roots)
+                except StaleError:
+                    _mark_stale(conn, row['id'])
+                    raise
+                os.unlink(tmp)
         else:
             raise ValueError('该记录无法删除')
         with conn:
@@ -486,7 +563,7 @@ def clear(conn=None):
     own = conn is None
     conn = conn or store.db()
     with conn:
-        n = conn.execute("DELETE FROM scan WHERE status IN ('found','ignored','deleted')").rowcount
+        n = conn.execute("DELETE FROM scan WHERE status IN ('found','ignored','deleted','stale')").rowcount
     if own:
         conn.close()
     store.write_json('tmp/scan_index.json', {})

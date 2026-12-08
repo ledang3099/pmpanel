@@ -97,5 +97,14 @@ class WafGeoTests(WafTestCase):
             G.Reader(db[:40] + db[-200:])
 
 
+class WafAliasTests(WafTestCase):
+    def test_bound_domains_follow_parent_site(self):
+        cfg = P.load_config()
+        sites = {'a.test': {'on': True, 'mode': 'inherit'}, 'b.test': {'on': False}}
+        aliases = {'sub.a.test': 'a.test', 'sub.b.test': 'b.test', 'a.test': 'b.test', 'x.test': 'gone.test'}
+        out = P.compile_policy(cfg, sites, R.load(), aliases=aliases)
+        self.assertEqual(out['alias'], {'sub.a.test': 'a.test'})
+        self.assertEqual(P.compile_policy(cfg, sites, R.load())['alias'], {})
+
 if __name__ == '__main__':
     unittest.main()
