@@ -115,8 +115,11 @@ def db():
     ensure()
     conn = sqlite3.connect(str(path('waf.db')), timeout=15)
     conn.row_factory = sqlite3.Row
-    conn.execute('PRAGMA journal_mode=WAL')
-    conn.executescript(SCHEMA)
+    # switching to WAL and creating tables do not honour the busy timeout:
+    # serialize them so connections opened at the same moment don't fail
+    with lock('.db.lock'):
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.executescript(SCHEMA)
     os.chmod(str(path('waf.db')), 0o600)
     return conn
 
