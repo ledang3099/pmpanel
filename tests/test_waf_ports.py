@@ -80,10 +80,13 @@ class FakeFirewalld:
         if cmd[1:] == ['--reload']:
             return (1, 'reload failed') if self.fail_reload else (0, 'success')
         zone = next((c.split('=', 1)[1] for c in cmd if c.startswith('--zone=')), None)
-        op = next(c for c in cmd if c.startswith('--add-rich-rule=') or c.startswith('--remove-rich-rule='))
+        op = next(c for c in cmd if c.split('=', 1)[0] in ('--add-rich-rule', '--remove-rich-rule', '--query-rich-rule'))
         m = re.search(r'family="(\w+)" port port="([\d-]+)" protocol="(\w+)"', op)
         text = '%s %s %s' % m.groups()
         key = zone or self.default
+        present = any((r[0] or self.default) == key and r[1] == text for r in self.rich)
+        if op.startswith('--query'):
+            return (0, 'yes') if present else (1, 'no')
         if op.startswith('--add'):
             self.rich.append((zone, text))
         else:
@@ -184,7 +187,8 @@ class WafPortTests(WafTestCase):
         self.assertFalse(r['errors'])
         self.assertEqual(sorted(z for z, _ in fw.rich), ['public', 'public', 'work', 'work'])
         self.assertEqual(store.read_json('ports_applied.json')['rules'],
-                         [[3306, 3306, 'tcp', 'public'], [3306, 3306, 'tcp', 'work']])
+                         [[3306, 3306, 'tcp', 'public', 'ipv4'], [3306, 3306, 'tcp', 'public', 'ipv6'],
+                          [3306, 3306, 'tcp', 'work', 'ipv4'], [3306, 3306, 'tcp', 'work', 'ipv6']])
         # interface moved away from "work": the rule follows
         fw.active = 'public\n  interfaces: eth0 eth1\n'
         r = self._fwd(fw, rules('3306/TCP'))
@@ -199,7 +203,36 @@ class WafPortTests(WafTestCase):
         r = self._fwd(fw, rules('3306/TCP'))
         self.assertFalse(r['errors'])
         self.assertEqual(r['zones'], ['drop'])
-        self.assertEqual(sorted(z or '' for z, _ in fw.rich), ['drop', 'drop'])
+        self.assertTrue(r['notes'])
+        # the old rule is already in the default zone: kept, not taken over, nothing duplicated
+        self.assertEqual(fw.rich, [(None, 'ipv4 3306 tcp'), (None, 'ipv6 3306 tcp')])
+        self.assertEqual(store.read_json('ports_applied.json')['rules'], [])
+        self._fwd(fw, rules())
+        self.assertEqual(len(fw.rich), 2)  # never deleted
+
+    def test_firewalld_keeps_administrator_rules_per_zone_and_family(self):
+        fw = FakeFirewalld(active='public\n  interfaces: eth0\nwork\n  interfaces: eth1\n')
+        fw.rich = [('work', 'ipv4 3306 tcp')]  # the administrator's own rule
+        r = self._fwd(fw, rules('3306/TCP'))
+        self.assertFalse(r['errors'])
+        self.assertEqual([_ for _ in r['existing']], [(3306, 3306, 'tcp', 'work', 'ipv4')])
+        self.assertNotIn([3306, 3306, 'tcp', 'work', 'ipv4'], store.read_json('ports_applied.json')['rules'])
+        self.assertEqual(len(fw.rich), 4)
+        self._fwd(fw, rules())  # sync off: only ours go
+        self.assertEqual(fw.rich, [('work', 'ipv4 3306 tcp')])
+
+    def test_firewalld_query_failure_is_an_error(self):
+        fw = FakeFirewalld(active='public\n  interfaces: eth0\n')
+        real = fw.__call__
+
+        def broken(cmd, timeout=30):
+            if any(c.startswith('--query-rich-rule=') for c in cmd):
+                return 252, 'FirewallD is not running'
+            return real(cmd, timeout)
+        r = self._fwd(broken, rules('3306/TCP'))
+        self.assertTrue(r['errors'])
+        self.assertEqual(fw.rich, [])
+        self.assertEqual(store.read_json('ports_applied.json')['rules'], [])
 
     def test_firewalld_reload_failure(self):
         fw = FakeFirewalld(active='public\n  interfaces: eth0\n')

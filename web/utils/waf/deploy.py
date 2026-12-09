@@ -330,20 +330,88 @@ def probe(nginx, source, site='_', timeout=10):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def wait_loaded(build, timeout=10):
-    """After a reload: wait until the OpenResty master has loaded the hooks of this build."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def master_pid():
+    conf = server_dir() / 'openresty/nginx/conf/nginx.conf'
+    pid_file = server_dir() / 'openresty/nginx/logs/nginx.pid'
+    try:
+        m = re.search(r'(?m)^\s*pid\s+([^;\s]+)\s*;', conf.read_text(encoding='utf-8', errors='ignore'))
+        if m:
+            pid_file = Path(m.group(1)) if m.group(1).startswith('/') else server_dir() / 'openresty/nginx' / m.group(1)
+    except OSError:
+        pass
+    try:
+        pid = int(pid_file.read_text().strip())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return 0
+
+
+def worker_pids(master=None):
+    """Live worker processes of the OpenResty master (not those shutting down)."""
+    master = master or master_pid()
+    out = set()
+    if not master:
+        return out
+    for name in os.listdir('/proc'):
+        if not name.isdigit():
+            continue
         try:
-            if marker_path().read_text().strip() == build:
-                return True
+            with open('/proc/%s/stat' % name, 'rb') as f:
+                fields = f.read().rsplit(b')', 1)[1].split()
+            if int(fields[1]) != master:
+                continue
+            with open('/proc/%s/cmdline' % name, 'rb') as f:
+                cmd = f.read().replace(b'\0', b' ')
+        except (OSError, IndexError, ValueError):
+            continue
+        if b'worker process' in cmd and b'shutting down' not in cmd:
+            out.add(int(name))
+    return out
+
+
+def _error_log():
+    return server_dir() / 'openresty/nginx/logs/error.log'
+
+
+def _log_size():
+    try:
+        return _error_log().stat().st_size
+    except OSError:
+        return 0
+
+
+def _log_since(offset, limit=4000):
+    try:
+        with open(str(_error_log()), 'rb') as f:
+            f.seek(offset if offset <= f.seek(0, 2) else 0)
+            return f.read(limit * 4).decode('utf-8', 'replace')[-limit:]
+    except OSError:
+        return ''
+
+
+def wait_loaded(build, before, timeout=10, log_offset=None):
+    """After a reload: the master must have started a new generation of workers
+    (a config that fails to initialise - in any plugin's fragment - starts none)
+    and the init hook must have recorded this build during that load."""
+    deadline = time.time() + timeout
+    new = set()
+    while time.time() < deadline:
+        new = worker_pids() - set(before or ())
+        try:
+            marker = marker_path().read_text().strip()
         except OSError:
-            pass
+            marker = ''
+        if new and (build is None or marker == build):
+            return True
         time.sleep(0.25)
-    err = server_dir() / 'openresty/nginx/logs/error.log'
-    detail = '\n'.join(l for l in _log_tail(err, 4000).splitlines()
-                       if 'init_by_lua' in l or 'pm_waf' in l or '[emerg]' in l)[-400:]
-    raise DeployError('OpenResty 没有加载新的配置(初始化阶段出错, 重载未生效)%s' % (': ' + detail if detail else ''))
+    # only what this reload wrote (the panel's OpenResty may log at "crit", then nothing shows)
+    text = _log_since(log_offset) if log_offset is not None else ''
+    detail = '\n'.join(l for l in text.splitlines() if '[notice]' not in l and '[info]' not in l
+                       and l.strip())[-400:]
+    reason = '没有启动新的 worker' if not new else '新 worker 没有加载本次部署的钩子'
+    raise DeployError('OpenResty 没有加载新的配置(%s, 重载未生效, 可能是某个 Lua 片段初始化失败)%s' % (
+        reason, ': ' + detail if detail else ''))
 
 
 def deployed_build():
@@ -386,9 +454,10 @@ def install(make_lua, reload_web, nginx=None, site='_', wait=10):
         store.atomic_write(hooks['access'], ACCESS % loader, 0o644)
         store.atomic_write(hooks['conf'], DICTS, 0o644)
         make_lua()
+        before, offset = (worker_pids(), _log_size()) if nginx else (None, None)
         reload_web()
         if nginx:
-            wait_loaded(build, wait)
+            wait_loaded(build, before, wait, offset)
     except Exception as e:
         # the merged phase files are part of the snapshot, so restoring is enough
         restore(saved)
@@ -399,7 +468,7 @@ def install(make_lua, reload_web, nginx=None, site='_', wait=10):
         raise DeployError('部署失败, 已恢复原配置: %s' % e)
 
 
-def uninstall(make_lua, reload_web):
+def uninstall(make_lua, reload_web, nginx=None, wait=10):
     hooks = hook_paths()
     saved = snapshot(list(hooks.values()) + merged_paths())
     try:
@@ -407,7 +476,10 @@ def uninstall(make_lua, reload_web):
             if p.exists():
                 p.unlink()
         make_lua()
+        before, offset = (worker_pids(), _log_size()) if nginx else (None, None)
         reload_web()
+        if nginx:
+            wait_loaded(None, before, wait, offset)
     except Exception as e:
         restore(saved)
         raise DeployError('卸载失败, 已恢复原配置: %s' % e)

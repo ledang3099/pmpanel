@@ -40,15 +40,22 @@ class FakePanel(SV.Panel):
 
 class LoadingPanel(FakePanel):
     """Like OpenResty: a reload runs the init hook, which writes the load marker (unless broken)."""
-    broken_live = False
+    broken_live = False      # our init hook fails: no marker, no new workers
+    later_fragment = False   # our hook ran (marker written), a later fragment fails: no new workers
+    generation = 1
 
     def nginx_bin(self):
         return '/fake/openresty'
+
+    def workers(self, master=None):
+        return {self.generation * 100, self.generation * 100 + 1}
 
     def reload_web(self):
         super().reload_web()
         if self.broken_live:
             return  # the master keeps the old config; the signal still "succeeds"
+        if not self.later_fragment:
+            self.generation += 1
         init = D.hook_paths()['init']
         if init.is_file():
             m = re.search(r'io.open\("([^"]+)", "w"\)[^\n]*\n?.*?f:write\("([0-9a-f]+)"\)', init.read_text(), re.S)
@@ -119,9 +126,15 @@ class WafDeployTests(WafTestCase):
         self.assertFalse(D.hook_paths()['conf'].exists())
         self.assertFalse(P.load_config()['on'])
 
-    def test_failed_probe_touches_nothing(self):
+    def _loading(self):
         self.panel = LoadingPanel(self.tmp)
         SV.set_panel(self.panel)
+        patcher = mock.patch.object(D, 'worker_pids', self.panel.workers)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_failed_probe_touches_nothing(self):
+        self._loading()
         before = {p: p.read_bytes() for p in self.lua.rglob('*') if p.is_file()}
         with mock.patch.object(D, 'probe', side_effect=D.DeployError('新引擎无法启动 OpenResty')) as pr:
             with self.assertRaises(D.DeployError):
@@ -132,8 +145,7 @@ class WafDeployTests(WafTestCase):
         self.assertEqual(self.panel.reloads, 0)
 
     def test_live_load_is_confirmed(self):
-        self.panel = LoadingPanel(self.tmp)
-        SV.set_panel(self.panel)
+        self._loading()
         with mock.patch.object(D, 'probe', return_value=True):
             SV.set_enabled(True)
         self.assertTrue(D.installed())
@@ -142,20 +154,32 @@ class WafDeployTests(WafTestCase):
         self.assertTrue(D.diagnose()['config_loaded'])
 
     def test_reload_that_keeps_old_config_rolls_back(self):
-        self.panel = LoadingPanel(self.tmp)
-        SV.set_panel(self.panel)
+        for flag in ('broken_live', 'later_fragment'):
+            self._loading()
+            with mock.patch.object(D, 'probe', return_value=True):
+                SV.set_enabled(True)
+            good = {p: p.read_bytes() for p in self.lua.rglob('*') if p.is_file()}
+            setattr(self.panel, flag, True)
+            real_wait = D.wait_loaded
+            with mock.patch.object(D, 'probe', return_value=True), \
+                    mock.patch.object(D, 'wait_loaded', lambda b, before, timeout=10, off=None: real_wait(b, before, 0.3, off)):
+                with self.assertRaises(D.DeployError, msg=flag) as ctx:
+                    SV.reinstall()
+            self.assertIn('没有加载新的配置', str(ctx.exception))
+            self.assertEqual(good, {p: p.read_bytes() for p in self.lua.rglob('*') if p.is_file()}, flag)
+            setattr(self.panel, flag, False)
+            SV.remove()
+
+    def test_uninstall_confirms_reload(self):
+        self._loading()
         with mock.patch.object(D, 'probe', return_value=True):
             SV.set_enabled(True)
-        good = {p: p.read_bytes() for p in self.lua.rglob('*') if p.is_file()}
-        self.panel.broken_live = True
+        self.panel.later_fragment = True
         real_wait = D.wait_loaded
-        with mock.patch.object(D, 'probe', return_value=True), \
-                mock.patch.object(D, 'wait_loaded', lambda build, timeout=10: real_wait(build, 0.3)):
-            with self.assertRaises(D.DeployError) as ctx:
-                SV.reinstall()
-        self.assertIn('没有加载新的配置', str(ctx.exception))
-        self.assertEqual(good, {p: p.read_bytes() for p in self.lua.rglob('*') if p.is_file()})
-        self.assertEqual(D.loaded_build(), D.deployed_build())  # still the previous, working build
+        with mock.patch.object(D, 'wait_loaded', lambda b, before, timeout=10, off=None: real_wait(b, before, 0.3, off)):
+            with self.assertRaises(D.DeployError):
+                SV.remove()
+        self.assertTrue(D.installed())  # restored: the live config still has the engine
 
     @unittest.skipUnless(os.path.isfile(NGINX) and os.geteuid() == 0, 'needs OpenResty')
     def test_probe_with_real_openresty(self):

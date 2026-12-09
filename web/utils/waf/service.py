@@ -121,12 +121,15 @@ def save_config(cfg, note):
     _panel.write_log(note)
 
 
-def _install():
-    nginx = None
+def _nginx():
     try:
-        nginx = _panel.nginx_bin()
+        return _panel.nginx_bin()
     except Exception:
-        pass
+        return None
+
+
+def _install():
+    nginx = _nginx()
     site = next((n for n, e in sorted(P.load_sites().items()) if e.get('on')), '_')
     D.install(_panel.make_lua, _panel.reload_web, nginx=nginx, site=site)
 
@@ -149,7 +152,7 @@ def reinstall():
 
 
 def remove():
-    D.uninstall(_panel.make_lua, _panel.reload_web)
+    D.uninstall(_panel.make_lua, _panel.reload_web, nginx=_nginx())
     cfg = P.load_config()
     cfg['on'] = False
     P.save_config(cfg)

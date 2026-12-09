@@ -96,19 +96,20 @@ def _rng(lo, hi, sep):
     return str(lo) if lo == hi else '%d%s%d' % (lo, sep, hi)
 
 
+FAMILIES = ('ipv4', 'ipv6')
+
+
+def _rich(rule):
+    lo, hi, proto, _zone, fam = rule
+    return 'rule family="%s" port port="%s" protocol="%s" drop' % (fam, _rng(lo, hi, '-'), proto)
+
+
 def _cmds(kind, rule, add):
-    """Commands for one block. For firewalld the rule carries its zone (None: default zone)."""
+    """Commands for one block. A firewalld block is one rich rule: (lo, hi, proto, zone, family)."""
     lo, hi, proto = rule[:3]
     if kind == 'firewalld':
-        zone = rule[3] if len(rule) > 3 else None
-        out = []
-        for fam in ('ipv4', 'ipv6'):
-            rich = 'rule family="%s" port port="%s" protocol="%s" drop' % (fam, _rng(lo, hi, '-'), proto)
-            cmd = ['firewall-cmd', '--permanent']
-            if zone:
-                cmd.append('--zone=' + zone)
-            out.append(cmd + [('--add-rich-rule=' if add else '--remove-rich-rule=') + rich])
-        return out
+        return [['firewall-cmd', '--permanent', '--zone=' + rule[3],
+                 ('--add-rich-rule=' if add else '--remove-rich-rule=') + _rich(rule)]]
     if kind == 'iptables':
         out = []
         for binary in ('iptables', 'ip6tables'):
@@ -120,10 +121,23 @@ def _cmds(kind, rule, add):
     return []
 
 
+def _fw_query(rule):
+    """True / False, or an error string. Rich rules carry no comment, so ownership is
+    decided before adding: a rule that is already there belongs to the administrator."""
+    code, out = _run(['firewall-cmd', '--permanent', '--zone=' + rule[3], '--query-rich-rule=' + _rich(rule)])
+    if code == 0:
+        return True
+    if code == 1:
+        return False
+    return '查询 firewalld 规则失败(%d): %s' % (code, out.strip()[-160:])
+
+
 def _label(rule):
     text = '%s/%s' % (_rng(rule[0], rule[1], '-'), rule[2])
     if len(rule) > 3 and rule[3]:
         text += '@' + rule[3]
+    if len(rule) > 4:
+        text += '/' + rule[4]
     return text
 
 
@@ -225,6 +239,12 @@ def _delete(kind, rule):
     """Remove one block. Returns an error string or ''. A rule confirmed absent counts as removed."""
     if kind == 'ufw':
         return _ufw_delete('%s/%s' % (_rng(rule[0], rule[1], ':'), rule[2]))
+    if kind == 'firewalld':
+        state = _fw_query(rule)
+        if state is False:
+            return ''
+        if state is not True:
+            return state
     for cmd in _cmds(kind, rule, False):
         if kind == 'iptables':
             state = _exists(cmd)
@@ -242,6 +262,12 @@ def _add(kind, rule):
     """Returns (error, owned)."""
     if kind == 'ufw':
         return _ufw_add('%s/%s' % (_rng(rule[0], rule[1], ':'), rule[2]))
+    if kind == 'firewalld':
+        state = _fw_query(rule)
+        if state is True:
+            return '', False
+        if state is not False:
+            return state, False
     for cmd in _cmds(kind, rule, True):
         if kind == 'iptables':
             state = _exists(cmd)
@@ -274,7 +300,8 @@ def _norm(kind, items):
             continue
         if kind == 'firewalld':
             zone = x[3] if len(x) > 3 and isinstance(x[3], str) and ZONE_RE.match(x[3]) else None
-            rule += (zone,)
+            fam = x[4] if len(x) > 4 and x[4] in FAMILIES else None
+            rule += (zone, fam)
         out.add(rule)
     return out
 
@@ -288,7 +315,9 @@ def sync(data, enforce, protected=(), dry_run=False):
     changes only take effect after --reload: when the reload fails the state is
     saved with reload_pending and the error returned; the next sync retries it.
     With ufw, rules carry the comment "pm_waf"; only those are ever removed, and
-    an identical rule the administrator already has is left alone.
+    an identical rule the administrator already has is left alone. firewalld
+    rich rules cannot carry a marker: each (zone, family) rule is queried before
+    adding, and one that already exists is the administrator's and never recorded.
     """
     kind = backend()
     applied = store.read_json('ports_applied.json', {}) or {}
@@ -301,7 +330,7 @@ def sync(data, enforce, protected=(), dry_run=False):
     if kind == 'firewalld' and (want or not dry_run):
         zones, zone_err = firewalld_zones()
     if kind == 'firewalld':
-        want_set = {(lo, hi, proto, z) for lo, hi, proto, _ in want for z in zones}
+        want_set = {(lo, hi, proto, z, f) for lo, hi, proto, _ in want for z in zones for f in FAMILIES}
     else:
         want_set = {(lo, hi, proto) for lo, hi, proto, _ in want}
     legacy = set()
@@ -309,6 +338,11 @@ def sync(data, enforce, protected=(), dry_run=False):
         # 1.2.8 added ufw rules without a marker: they cannot be told apart from the administrator's.
         # Forget them (never delete); wanted ones are re-checked and only added when absent.
         legacy, current, partial = current | partial, set(), set()
+    if kind == 'firewalld' and same_backend:
+        # earlier records (no zone/family) were added without checking ownership: same treatment
+        old_fw = {r for r in current | partial if r[3] is None or r[4] is None}
+        legacy |= {r[:3] + (r[3] or '默认区域',) for r in old_fw}
+        current, partial = current - old_fw, partial - old_fw
     to_add = sorted(want_set - current if same_backend else want_set, key=_key)
     to_del = sorted((current | partial) - want_set, key=_key) if same_backend else []
     reload_pending = bool(applied.get('reload_pending')) and kind == 'firewalld'

@@ -459,7 +459,7 @@ function wafTab_ports() {
             $('#wafBody input[data-on]').on('change', function () { wafAct('update_rule', { type: 'port', id: $(this).attr('data-on'), on: this.checked ? 1 : 0 }); });
             $('#wafBody [data-del]').on('click', function () { wafAct('del_rules', { type: 'port', ids: JSON.stringify([$(this).attr('data-del')]) }, wafTab_ports); });
             var show = function (p) {
-                var f = function (a) { return (a || []).map(function (x) { return x[0] + (x[0] != x[1] ? '-' + x[1] : '') + '/' + x[2] + (x[3] ? '@' + x[3] : ''); }).join(', ') || '无'; };
+                var f = function (a) { return (a || []).map(function (x) { return x[0] + (x[0] != x[1] ? '-' + x[1] : '') + '/' + x[2] + (x[3] ? '@' + x[3] : '') + (x[4] ? '/' + x[4] : ''); }).join(', ') || '无'; };
                 $('#ptOut').html('<div class="pm-box"><div>防火墙: ' + pmEsc(p.backend || '未检测到') + '</div>' +
                     (p.zones && p.zones.length ? '<div>firewalld 区域: ' + pmEsc(p.zones.join(', ')) + '</div>' : '') +
                     '<div>将新增: ' + pmEsc(f(p.add)) + '</div><div>将移除: ' + pmEsc(f(p['delete'])) + '</div>' +
