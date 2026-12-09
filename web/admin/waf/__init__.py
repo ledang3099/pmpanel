@@ -395,7 +395,11 @@ def _ports_sync():
         len(r['added']), len(r['removed']), len(r['failed'])))
     if r['errors']:
         return fail('; '.join(r['errors'][:5]))
-    return ok('端口规则已同步(新增 %d, 移除 %d)' % (len(r['added']), len(r['removed'])), r)
+    where = ('(firewalld 区域: %s)' % ', '.join(r['zones'])) if r.get('zones') else ''
+    msg = '端口规则已同步%s: 新增 %d, 移除 %d' % (where, len(r['added']), len(r['removed']))
+    if r.get('notes'):
+        msg += '。' + '; '.join(r['notes'][:3])
+    return ok(msg, r)
 
 
 # ----------------------------------------------------------------- logs & stats

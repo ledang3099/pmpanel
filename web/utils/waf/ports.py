@@ -87,32 +87,126 @@ def plan(data, protected=()):
     return want, skipped
 
 
-def _cmds(kind, lo, hi, proto, add):
-    rng = str(lo) if lo == hi else '%d:%d' % (lo, hi)
-    if kind == 'ufw':
-        spec = '%s/%s' % (rng, proto)
-        return [['ufw', 'insert', '1', 'deny', spec]] if add else [['ufw', 'delete', 'deny', spec]]
+ZONE_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+UFW_LINE = re.compile(r'^\[\s*(\d+)\]\s+(\S+)(?: \(v6\))?\s+(ALLOW|DENY|REJECT|LIMIT)(?: (IN|OUT|FWD))?\s+'
+                      r'(Anywhere(?: \(v6\))?)\s*(?:#\s*(.*?))?\s*$')
+
+
+def _rng(lo, hi, sep):
+    return str(lo) if lo == hi else '%d%s%d' % (lo, sep, hi)
+
+
+def _cmds(kind, rule, add):
+    """Commands for one block. For firewalld the rule carries its zone (None: default zone)."""
+    lo, hi, proto = rule[:3]
     if kind == 'firewalld':
-        port = str(lo) if lo == hi else '%d-%d' % (lo, hi)
+        zone = rule[3] if len(rule) > 3 else None
         out = []
         for fam in ('ipv4', 'ipv6'):
-            rule = 'rule family="%s" port port="%s" protocol="%s" drop' % (fam, port, proto)
-            out.append(['firewall-cmd', '--permanent', ('--add-rich-rule=' if add else '--remove-rich-rule=') + rule])
+            rich = 'rule family="%s" port port="%s" protocol="%s" drop' % (fam, _rng(lo, hi, '-'), proto)
+            cmd = ['firewall-cmd', '--permanent']
+            if zone:
+                cmd.append('--zone=' + zone)
+            out.append(cmd + [('--add-rich-rule=' if add else '--remove-rich-rule=') + rich])
         return out
     if kind == 'iptables':
         out = []
         for binary in ('iptables', 'ip6tables'):
             if not shutil.which(binary):
                 continue
-            spec = ['INPUT', '-p', proto, '--dport', rng, '-m', 'comment', '--comment', COMMENT, '-j', 'DROP']
+            spec = ['INPUT', '-p', proto, '--dport', _rng(lo, hi, ':'), '-m', 'comment', '--comment', COMMENT, '-j', 'DROP']
             out.append([binary, '-I' if add else '-D'] + spec)
         return out
     return []
 
 
-def _label(lo, hi, proto):
-    return '%s/%s' % (lo if lo == hi else '%d-%d' % (lo, hi), proto)
+def _label(rule):
+    text = '%s/%s' % (_rng(rule[0], rule[1], '-'), rule[2])
+    if len(rule) > 3 and rule[3]:
+        text += '@' + rule[3]
+    return text
 
+
+def _key(rule):
+    return tuple('' if v is None else v for v in rule)
+
+
+# ------------------------------------------------------------------ ufw
+
+def _ufw_rules():
+    """Parsed `ufw status numbered`, or an error string."""
+    code, out = _run(['ufw', 'status', 'numbered'])
+    if code != 0:
+        return '读取 ufw 规则失败: ' + out.strip()[-160:]
+    rules = []
+    for line in out.splitlines():
+        m = UFW_LINE.match(line.strip())
+        if m:
+            rules.append({'num': int(m.group(1)), 'to': m.group(2), 'action': m.group(3),
+                          'dir': m.group(4) or 'IN', 'from': m.group(5), 'comment': (m.group(6) or '').strip()})
+    return rules
+
+
+def _ufw_matching(rules, spec):
+    return [r for r in rules if r['to'] == spec and r['action'] == 'DENY' and r['dir'] == 'IN'
+            and r['from'].startswith('Anywhere')]
+
+
+def _ufw_add(spec):
+    """Returns (error, owned). An identical rule the administrator made is left alone (owned False):
+    adding ours on top would make ufw take it over ("Rule updated") and a later removal delete it."""
+    rules = _ufw_rules()
+    if isinstance(rules, str):
+        return rules, False
+    same = _ufw_matching(rules, spec)
+    if any(r['comment'] == COMMENT for r in same):
+        return '', True
+    if same:
+        return '', False
+    # prepend works on an empty rule list, where "insert 1" fails with "Invalid position '1'"
+    code, out = _run(['ufw', 'prepend', 'deny', spec, 'comment', COMMENT])
+    if code != 0:
+        code, out = _run(['ufw', 'deny', spec, 'comment', COMMENT])
+    if code != 0:
+        return out.strip()[-160:] or 'exit %d' % code, False
+    return '', True
+
+
+def _ufw_delete(spec):
+    """Delete only rules carrying our comment, by number (highest first so numbers stay valid)."""
+    rules = _ufw_rules()
+    if isinstance(rules, str):
+        return rules
+    nums = sorted((r['num'] for r in _ufw_matching(rules, spec) if r['comment'] == COMMENT), reverse=True)
+    for n in nums:
+        code, out = _run(['ufw', '--force', 'delete', str(n)])
+        if code != 0:
+            return out.strip()[-160:] or 'exit %d' % code
+    return ''
+
+
+# ------------------------------------------------------------------ firewalld
+
+def firewalld_zones():
+    """Zones that currently have interfaces or sources (where traffic is filtered); the default zone
+    when none is active. Returns (zones, error)."""
+    code, out = _run(['firewall-cmd', '--get-active-zones'])
+    zones = []
+    if code == 0:
+        for line in out.splitlines():
+            name = line.strip().split(' ')[0]
+            if line and not line[0].isspace() and ZONE_RE.match(name) and name not in zones:
+                zones.append(name)
+    if not zones:
+        code, out = _run(['firewall-cmd', '--get-default-zone'])
+        name = out.strip()
+        if code != 0 or not ZONE_RE.match(name):
+            return [], '无法读取 firewalld 区域: ' + out.strip()[-160:]
+        zones = [name]
+    return zones, ''
+
+
+# ------------------------------------------------------------------ apply
 
 def _exists(cmd):
     """iptables -C: True (present), False (confirmed absent) or an error string (probe failed).
@@ -127,9 +221,11 @@ def _exists(cmd):
     return '检查规则失败(%d): %s' % (code, out.strip()[-160:])
 
 
-def _delete(kind, lo, hi, proto):
+def _delete(kind, rule):
     """Remove one block. Returns an error string or ''. A rule confirmed absent counts as removed."""
-    for cmd in _cmds(kind, lo, hi, proto, False):
+    if kind == 'ufw':
+        return _ufw_delete('%s/%s' % (_rng(rule[0], rule[1], ':'), rule[2]))
+    for cmd in _cmds(kind, rule, False):
         if kind == 'iptables':
             state = _exists(cmd)
             if state is False:
@@ -142,18 +238,21 @@ def _delete(kind, lo, hi, proto):
     return ''
 
 
-def _add(kind, lo, hi, proto):
-    for cmd in _cmds(kind, lo, hi, proto, True):
+def _add(kind, rule):
+    """Returns (error, owned)."""
+    if kind == 'ufw':
+        return _ufw_add('%s/%s' % (_rng(rule[0], rule[1], ':'), rule[2]))
+    for cmd in _cmds(kind, rule, True):
         if kind == 'iptables':
             state = _exists(cmd)
             if state is True:
                 continue
             if state is not False:
-                return state
+                return state, False
         code, out = _run(cmd)
         if code != 0:
-            return out.strip()[-160:] or 'exit %d' % code
-    return ''
+            return out.strip()[-160:] or 'exit %d' % code, False
+    return '', True
 
 
 def _persist_iptables():
@@ -166,27 +265,60 @@ def _persist_iptables():
             break
 
 
+def _norm(kind, items):
+    out = set()
+    for x in items or []:
+        try:
+            rule = (int(x[0]), int(x[1]), str(x[2]))
+        except (TypeError, ValueError, IndexError):
+            continue
+        if kind == 'firewalld':
+            zone = x[3] if len(x) > 3 and isinstance(x[3], str) and ZONE_RE.match(x[3]) else None
+            rule += (zone,)
+        out.add(rule)
+    return out
+
+
 def sync(data, enforce, protected=(), dry_run=False):
     """Make the system firewall match the enabled port rules.
 
     ports_applied.json lists the blocks this module put in place. A block whose
     removal failed stays listed, so the next sync removes it again. With
-    firewalld, permanent changes only take effect after --reload: when the
-    reload fails the state is saved with reload_pending and the error returned;
-    the next sync retries the reload.
+    firewalld, rules go into every active zone (recorded per zone) and permanent
+    changes only take effect after --reload: when the reload fails the state is
+    saved with reload_pending and the error returned; the next sync retries it.
+    With ufw, rules carry the comment "pm_waf"; only those are ever removed, and
+    an identical rule the administrator already has is left alone.
     """
     kind = backend()
     applied = store.read_json('ports_applied.json', {}) or {}
-    current = {tuple(x[:3]) for x in applied.get('rules', [])}
-    partial = {tuple(x[:3]) for x in applied.get('partial', [])} - current
-    want, skipped = plan(data, protected) if enforce else ([], [])
-    want_set = {(lo, hi, proto) for lo, hi, proto, _ in want}
     same_backend = applied.get('backend') in (kind, None, '')
-    to_add = sorted(want_set - current) if same_backend else sorted(want_set)
-    to_del = sorted((current | partial) - want_set) if same_backend else []
+    norm_kind = kind if same_backend else applied.get('backend')
+    current = _norm(norm_kind, applied.get('rules'))
+    partial = _norm(norm_kind, applied.get('partial')) - current
+    want, skipped = plan(data, protected) if enforce else ([], [])
+    zones, zone_err = [], ''
+    if kind == 'firewalld' and (want or not dry_run):
+        zones, zone_err = firewalld_zones()
+    if kind == 'firewalld':
+        want_set = {(lo, hi, proto, z) for lo, hi, proto, _ in want for z in zones}
+    else:
+        want_set = {(lo, hi, proto) for lo, hi, proto, _ in want}
+    legacy = set()
+    if kind == 'ufw' and same_backend and not applied.get('ufw_marked'):
+        # 1.2.8 added ufw rules without a marker: they cannot be told apart from the administrator's.
+        # Forget them (never delete); wanted ones are re-checked and only added when absent.
+        legacy, current, partial = current | partial, set(), set()
+    to_add = sorted(want_set - current if same_backend else want_set, key=_key)
+    to_del = sorted((current | partial) - want_set, key=_key) if same_backend else []
     reload_pending = bool(applied.get('reload_pending')) and kind == 'firewalld'
-    result = {'backend': kind, 'add': to_add, 'delete': to_del, 'skipped': skipped, 'errors': [],
-              'added': [], 'removed': [], 'failed': [], 'reload_pending': reload_pending}
+    result = {'backend': kind, 'add': to_add, 'delete': to_del, 'skipped': skipped, 'errors': [], 'notes': [],
+              'added': [], 'removed': [], 'existing': [], 'failed': [], 'reload_pending': reload_pending,
+              'zones': zones}
+    if zone_err:
+        result['errors'].append(zone_err)
+        if want:
+            return result
     if dry_run:
         return result
     if (to_add or to_del) and not kind:
@@ -194,32 +326,40 @@ def sync(data, enforce, protected=(), dry_run=False):
         return result
     if not same_backend and applied.get('rules'):
         result['errors'].append('系统防火墙已从 %s 切换为 %s, 旧规则请手动清理: %s' % (
-            applied.get('backend'), kind, ', '.join(_label(*x) for x in sorted(current))))
+            applied.get('backend'), kind, ', '.join(_label(x) for x in sorted(current, key=_key))))
     done = set(current) if same_backend else set()
     failed_add = set()
+    for rule in sorted(legacy - want_set, key=_key):
+        result['notes'].append('%s 由旧版本下发, 无法与管理员自己的规则区分, 已停止管理但未删除, '
+                               '请在「安全 → 系统防火墙」确认后手动删除' % _label(rule))
     for rule in to_del:
-        err = _delete(kind, *rule)
+        err = _delete(kind, rule)
         if err:
             if rule in partial:
                 failed_add.add(rule)
-            result['failed'].append({'rule': _label(*rule), 'op': 'delete', 'error': err})
-            result['errors'].append('移除 %s 失败: %s' % (_label(*rule), err))
+            result['failed'].append({'rule': _label(rule), 'op': 'delete', 'error': err})
+            result['errors'].append('移除 %s 失败: %s' % (_label(rule), err))
         else:
             done.discard(rule)
             result['removed'].append(rule)
     for rule in to_add:
-        err = _add(kind, *rule)
+        err, owned = _add(kind, rule)
         if err:
             # not applied: retried next time; kept in "partial" so a later removal cleans up what did go in
             failed_add.add(rule)
-            result['failed'].append({'rule': _label(*rule), 'op': 'add', 'error': err})
-            result['errors'].append('添加 %s 失败: %s' % (_label(*rule), err))
-        else:
+            result['failed'].append({'rule': _label(rule), 'op': 'add', 'error': err})
+            result['errors'].append('添加 %s 失败: %s' % (_label(rule), err))
+        elif owned:
             done.add(rule)
             result['added'].append(rule)
-    state = {'backend': kind, 'rules': [list(x) for x in sorted(done)]}
+        else:
+            result['existing'].append(rule)
+            result['notes'].append('%s 已有相同的拒绝规则(非本功能创建), 保留原规则, 不重复添加' % _label(rule))
+    state = {'backend': kind, 'rules': [list(x) for x in sorted(done, key=_key)]}
+    if kind == 'ufw':
+        state['ufw_marked'] = True
     if failed_add:
-        state['partial'] = [list(x) for x in sorted(failed_add - done)]
+        state['partial'] = [list(x) for x in sorted(failed_add - done, key=_key)]
     if kind == 'firewalld' and (result['added'] or result['removed'] or result['failed'] or reload_pending):
         code, out = _run(['firewall-cmd', '--reload'])
         if code != 0:

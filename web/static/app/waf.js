@@ -459,8 +459,11 @@ function wafTab_ports() {
             $('#wafBody input[data-on]').on('change', function () { wafAct('update_rule', { type: 'port', id: $(this).attr('data-on'), on: this.checked ? 1 : 0 }); });
             $('#wafBody [data-del]').on('click', function () { wafAct('del_rules', { type: 'port', ids: JSON.stringify([$(this).attr('data-del')]) }, wafTab_ports); });
             var show = function (p) {
-                var f = function (a) { return a.map(function (x) { return x[0] + (x[0] != x[1] ? '-' + x[1] : '') + '/' + x[2]; }).join(', ') || '无'; };
-                $('#ptOut').html('<div class="pm-box"><div>防火墙: ' + pmEsc(p.backend || '未检测到') + '</div><div>将新增: ' + pmEsc(f(p.add)) + '</div><div>将移除: ' + pmEsc(f(p['delete'])) + '</div>' +
+                var f = function (a) { return (a || []).map(function (x) { return x[0] + (x[0] != x[1] ? '-' + x[1] : '') + '/' + x[2] + (x[3] ? '@' + x[3] : ''); }).join(', ') || '无'; };
+                $('#ptOut').html('<div class="pm-box"><div>防火墙: ' + pmEsc(p.backend || '未检测到') + '</div>' +
+                    (p.zones && p.zones.length ? '<div>firewalld 区域: ' + pmEsc(p.zones.join(', ')) + '</div>' : '') +
+                    '<div>将新增: ' + pmEsc(f(p.add)) + '</div><div>将移除: ' + pmEsc(f(p['delete'])) + '</div>' +
+                    (p.notes && p.notes.length ? '<div class="pm-alert info">' + pmEsc(p.notes.join('; ')) + '</div>' : '') +
                     (p.skipped.length ? '<div>跳过: ' + pmEsc(p.skipped.map(function (x) { return x.pattern + '(' + x.reason + ')'; }).join('; ')) + '</div>' : '') +
                     (p.reload_pending ? '<div class="pm-alert warn">firewalld 有未生效的修改, 下次同步会重新执行 --reload</div>' : '') +
                     (p.errors && p.errors.length ? '<div class="pm-alert danger">' + pmEsc(p.errors.join('; ')) + '</div>' : '') + '</div>');
@@ -865,6 +868,8 @@ function wafTab_diag() {
             ['Lua 接入配置', yes(d.lua_conf), 'lua.conf(init / init_worker / access 阶段)'],
             ['引擎文件', yes(d.installed) + ' ' + hooks, d.outdated ? '<span class="pm-tag orange">引擎版本与面板不一致, 请重新部署</span>' : ''],
             ['策略文件', yes(d.policy), 'run/active.json(修改规则后 2 秒内生效)'],
+            ['配置已加载', d.config_loaded === null ? '<span class="pm-tag gray">未知</span>' : yes(d.config_loaded),
+                d.config_loaded === false ? '<span class="pm-tag orange">OpenResty 运行的不是最近一次部署的配置, 请重新部署并查看错误日志</span>' : (d.config_loaded ? 'OpenResty 已加载最近一次部署' : '旧版本部署, 重新部署后可检测')],
             ['引擎心跳', yes(d.engine_alive), d.engine_alive ? 'OpenResty worker 正在运行检测引擎' : '30 秒内没有收到 worker 统计(未开启或未重载)'],
             ['日志目录', yes(d.events_writable), 'worker 用户: ' + pmEsc(d.worker_user || '未知')],
             ['配置检查', d.nginx_test ? yes(d.nginx_test.ok) : '-', d.nginx_test ? '<pre style="white-space:pre-wrap;margin:0" class="pm-code">' + pmEsc(d.nginx_test.msg) + '</pre>' : ''],

@@ -1,3 +1,4 @@
+import re
 import unittest
 from unittest import mock
 
@@ -28,6 +29,68 @@ class FakeFw:
         return 0, ''
 
 
+class FakeUfw:
+    """ufw 0.36: numbered status, prepend works on an empty list, insert 1 does not."""
+
+    def __init__(self, rules=()):
+        self.rules = list(rules)  # (spec, comment or None)
+        self.calls = []
+        self.fail_add = self.fail_delete = False
+
+    def __call__(self, cmd, timeout=30):
+        self.calls.append(' '.join(cmd))
+        args = cmd[1:]
+        if args[:2] == ['status', 'numbered']:
+            lines = ['Status: active', '', '     To                         Action      From',
+                     '     --                         ------      ----']
+            for i, (spec, comment) in enumerate(self.rules, 1):
+                action = 'ALLOW IN' if spec == '22/tcp' else 'DENY IN'
+                lines.append('[%2d] %-26s %-11s Anywhere%s' % (i, spec, action, ('                   # ' + comment) if comment else ''))
+            return 0, '\n'.join(lines) + '\n'
+        if args[:1] in (['prepend'], ['deny'], ['insert']):
+            if self.fail_add:
+                return 1, 'ERROR: boom'
+            if args[0] == 'insert' and not self.rules:
+                return 1, "ERROR: Invalid position '1'"
+            spec = args[args.index('deny') + 1]
+            comment = args[args.index('comment') + 1] if 'comment' in args else None
+            self.rules = [r for r in self.rules if r[0] != spec] + [(spec, comment)]
+            return 0, 'Rule added'
+        if args[:2] == ['--force', 'delete']:
+            if self.fail_delete:
+                return 1, 'ERROR: boom'
+            del self.rules[int(args[2]) - 1]
+            return 0, 'Rule deleted'
+        return 0, ''
+
+
+class FakeFirewalld:
+    def __init__(self, active='', default='public'):
+        self.active, self.default = active, default
+        self.rich = []  # (zone or None, rule text)
+        self.calls = []
+        self.fail_reload = False
+
+    def __call__(self, cmd, timeout=30):
+        self.calls.append(' '.join(cmd))
+        if cmd[1:] == ['--get-active-zones']:
+            return 0, self.active
+        if cmd[1:] == ['--get-default-zone']:
+            return 0, self.default + '\n'
+        if cmd[1:] == ['--reload']:
+            return (1, 'reload failed') if self.fail_reload else (0, 'success')
+        zone = next((c.split('=', 1)[1] for c in cmd if c.startswith('--zone=')), None)
+        op = next(c for c in cmd if c.startswith('--add-rich-rule=') or c.startswith('--remove-rich-rule='))
+        m = re.search(r'family="(\w+)" port port="([\d-]+)" protocol="(\w+)"', op)
+        text = '%s %s %s' % m.groups()
+        key = zone or self.default
+        if op.startswith('--add'):
+            self.rich.append((zone, text))
+        else:
+            self.rich = [r for r in self.rich if not ((r[0] or self.default) == key and r[1] == text)]
+        return 0, 'success'
+
+
 class WafPortTests(WafTestCase):
     def test_fixed_ports_protected_without_caller(self):
         want, skipped = PO.plan(rules('22/TCP', '80/TCP', '443/ALL', '3306/TCP', '20-25/TCP'))
@@ -48,53 +111,110 @@ class WafPortTests(WafTestCase):
         self.assertEqual(parsePorts('# Port 1\nPort 2022\nPort 2023\nMatch User x\n  Port 9\n'), [2022, 2023])
 
     def test_failed_delete_is_retried(self):
-        store.write_json('ports_applied.json', {'backend': 'ufw', 'rules': [[3306, 3306, 'tcp']]})
-        fw = FakeFw(fail=['delete'])
-        with mock.patch.object(PO, 'backend', return_value='ufw'), mock.patch.object(PO, '_run', fw):
-            r = PO.sync(rules(), True, set())
+        ufw = FakeUfw([('3306/tcp', 'pm_waf')])
+        store.write_json('ports_applied.json', {'backend': 'ufw', 'ufw_marked': True, 'rules': [[3306, 3306, 'tcp']]})
+        ufw.fail_delete = True
+        r = self._ufw(ufw, rules())
         self.assertTrue(r['errors'])
         self.assertEqual(r['failed'][0]['op'], 'delete')
         self.assertEqual(store.read_json('ports_applied.json')['rules'], [[3306, 3306, 'tcp']])
-        fw = FakeFw()
-        with mock.patch.object(PO, 'backend', return_value='ufw'), mock.patch.object(PO, '_run', fw):
-            r = PO.sync(rules(), True, set())
+        ufw.fail_delete = False
+        r = self._ufw(ufw, rules())
         self.assertFalse(r['errors'])
-        self.assertIn('ufw delete deny 3306/tcp', fw.calls)
+        self.assertEqual(ufw.rules, [])
         self.assertEqual(store.read_json('ports_applied.json')['rules'], [])
 
     def test_failed_add_is_not_recorded_and_retried(self):
-        fw = FakeFw(fail=['insert'])
-        with mock.patch.object(PO, 'backend', return_value='ufw'), mock.patch.object(PO, '_run', fw):
-            r = PO.sync(rules('3306/TCP'), True, set())
+        ufw = FakeUfw()
+        ufw.fail_add = True
+        r = self._ufw(ufw, rules('3306/TCP'))
         self.assertTrue(r['errors'])
         state = store.read_json('ports_applied.json')
         self.assertEqual(state['rules'], [])
         self.assertEqual(state['partial'], [[3306, 3306, 'tcp']])
-        with mock.patch.object(PO, 'backend', return_value='ufw'):
-            self.assertEqual(PO.sync(rules('3306/TCP'), True, set(), dry_run=True)['add'], [(3306, 3306, 'tcp')])
-        # rule removed meanwhile: the partial add is cleaned up
-        fw = FakeFw()
-        with mock.patch.object(PO, 'backend', return_value='ufw'), mock.patch.object(PO, '_run', fw):
-            r = PO.sync(rules(), True, set())
-        self.assertIn('ufw delete deny 3306/tcp', fw.calls)
-        self.assertNotIn('partial', store.read_json('ports_applied.json'))
+        ufw.fail_add = False
+        r = self._ufw(ufw, rules('3306/TCP'))
+        self.assertFalse(r['errors'])
+        self.assertEqual(ufw.rules, [('3306/tcp', 'pm_waf')])
+        self.assertEqual(store.read_json('ports_applied.json')['rules'], [[3306, 3306, 'tcp']])
+
+    def _ufw(self, fake, data, dry_run=False):
+        with mock.patch.object(PO, 'backend', return_value='ufw'), mock.patch.object(PO, '_run', fake):
+            return PO.sync(data, True, set(), dry_run=dry_run)
+
+    def test_ufw_first_rule_on_empty_list(self):
+        ufw = FakeUfw()
+        r = self._ufw(ufw, rules('3306/TCP', '8000-8100/ALL'))
+        self.assertFalse(r['errors'], r['errors'])
+        self.assertEqual(sorted(ufw.rules), [('3306/tcp', 'pm_waf'), ('8000:8100/tcp', 'pm_waf'),
+                                             ('8000:8100/udp', 'pm_waf')])
+        self.assertFalse(any('insert 1' in c for c in ufw.calls))
+        r = self._ufw(ufw, rules())
+        self.assertFalse(r['errors'])
+        self.assertEqual(ufw.rules, [])
+
+    def test_ufw_keeps_administrator_rules(self):
+        ufw = FakeUfw([('22/tcp', None), ('3306/tcp', None), ('5432/tcp', 'db team')])
+        r = self._ufw(ufw, rules('3306/TCP', '5432/TCP', '6379/TCP'))
+        self.assertFalse(r['errors'])
+        self.assertEqual(len(r['existing']), 2)
+        self.assertEqual(store.read_json('ports_applied.json')['rules'], [[6379, 6379, 'tcp']])
+        self._ufw(ufw, rules())  # sync turned off: only our own rule goes
+        self.assertEqual(sorted(ufw.rules), [('22/tcp', None), ('3306/tcp', None), ('5432/tcp', 'db team')])
+        self.assertFalse(any('comment pm_waf' in c and '3306' in c for c in ufw.calls))
+
+    def test_ufw_legacy_records_are_never_deleted(self):
+        ufw = FakeUfw([('3306/tcp', None)])
+        store.write_json('ports_applied.json', {'backend': 'ufw', 'rules': [[3306, 3306, 'tcp']]})
+        r = self._ufw(ufw, rules())
+        self.assertFalse(r['errors'])
+        self.assertTrue(r['notes'])
+        self.assertEqual(ufw.rules, [('3306/tcp', None)])
+        self.assertEqual(store.read_json('ports_applied.json'), {'backend': 'ufw', 'ufw_marked': True, 'rules': []})
+
+    def _fwd(self, fake, data, dry_run=False):
+        with mock.patch.object(PO, 'backend', return_value='firewalld'), mock.patch.object(PO, '_run', fake):
+            return PO.sync(data, True, set(), dry_run=dry_run)
+
+    def test_firewalld_uses_active_zones(self):
+        fw = FakeFirewalld(active='public\n  interfaces: eth0\nwork\n  interfaces: eth1\n')
+        plan = self._fwd(fw, rules('3306/TCP'), dry_run=True)
+        self.assertEqual(plan['zones'], ['public', 'work'])
+        r = self._fwd(fw, rules('3306/TCP'))
+        self.assertFalse(r['errors'])
+        self.assertEqual(sorted(z for z, _ in fw.rich), ['public', 'public', 'work', 'work'])
+        self.assertEqual(store.read_json('ports_applied.json')['rules'],
+                         [[3306, 3306, 'tcp', 'public'], [3306, 3306, 'tcp', 'work']])
+        # interface moved away from "work": the rule follows
+        fw.active = 'public\n  interfaces: eth0 eth1\n'
+        r = self._fwd(fw, rules('3306/TCP'))
+        self.assertEqual([z for z, _ in fw.rich], ['public', 'public'])
+        self._fwd(fw, rules())
+        self.assertEqual(fw.rich, [])
+
+    def test_firewalld_default_zone_and_legacy_records(self):
+        fw = FakeFirewalld(active='', default='drop')
+        fw.rich = [(None, 'ipv4 3306 tcp'), (None, 'ipv6 3306 tcp')]
+        store.write_json('ports_applied.json', {'backend': 'firewalld', 'rules': [[3306, 3306, 'tcp']]})
+        r = self._fwd(fw, rules('3306/TCP'))
+        self.assertFalse(r['errors'])
+        self.assertEqual(r['zones'], ['drop'])
+        self.assertEqual(sorted(z or '' for z, _ in fw.rich), ['drop', 'drop'])
 
     def test_firewalld_reload_failure(self):
-        fw = FakeFw(fail=['--reload'])
-        with mock.patch.object(PO, 'backend', return_value='firewalld'), mock.patch.object(PO, '_run', fw):
-            r = PO.sync(rules('3306/TCP'), True, set())
+        fw = FakeFirewalld(active='public\n  interfaces: eth0\n')
+        fw.fail_reload = True
+        r = self._fwd(fw, rules('3306/TCP'))
         self.assertTrue(any('--reload' in e for e in r['errors']))
         self.assertEqual(r['added'], [])
         self.assertTrue(r['reload_pending'])
         self.assertTrue(store.read_json('ports_applied.json')['reload_pending'])
-        # nothing else changed: the next sync still retries the reload
-        fw = FakeFw()
-        with mock.patch.object(PO, 'backend', return_value='firewalld'), mock.patch.object(PO, '_run', fw):
-            r = PO.sync(rules('3306/TCP'), True, set())
+        fw.fail_reload = False
+        fw.calls = []
+        r = self._fwd(fw, rules('3306/TCP'))
         self.assertIn('firewall-cmd --reload', fw.calls)
         self.assertFalse(r['errors'])
         self.assertNotIn('reload_pending', store.read_json('ports_applied.json'))
-
 
 class CodeFw:
     """iptables stand-in: '-C' answers with probe_code, everything else succeeds."""

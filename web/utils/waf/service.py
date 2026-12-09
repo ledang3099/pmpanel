@@ -47,6 +47,10 @@ class Panel(object):
     def site_aliases(self):
         return {}
 
+    def nginx_bin(self):
+        """OpenResty binary used to try a new engine before deploying (None: skip, e.g. in tests)."""
+        return None
+
 
 _panel = Panel()
 _scan_thread = None
@@ -117,10 +121,20 @@ def save_config(cfg, note):
     _panel.write_log(note)
 
 
+def _install():
+    nginx = None
+    try:
+        nginx = _panel.nginx_bin()
+    except Exception:
+        pass
+    site = next((n for n, e in sorted(P.load_sites().items()) if e.get('on')), '_')
+    D.install(_panel.make_lua, _panel.reload_web, nginx=nginx, site=site)
+
+
 def set_enabled(on):
     cfg = P.load_config()
     if on and not D.installed():
-        D.install(_panel.make_lua, _panel.reload_web)
+        _install()
     cfg['on'] = bool(on)
     P.save_config(cfg)
     publish(cfg=cfg)
@@ -129,7 +143,7 @@ def set_enabled(on):
 
 
 def reinstall():
-    D.install(_panel.make_lua, _panel.reload_web)
+    _install()
     publish()
     _panel.write_log('重新部署网站防火墙引擎')
 

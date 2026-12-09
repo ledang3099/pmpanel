@@ -20,7 +20,14 @@ import pwd
 import grp
 import re
 import secrets
+import shutil
+import socket
 import stat
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from . import store
@@ -30,7 +37,56 @@ DICTS = ('# 由 PM 面板生成: 网站防火墙共享内存\n'
          'lua_shared_dict pm_waf_ban 16m;\n'
          'lua_shared_dict pm_waf_limit 32m;\n'
          'lua_shared_dict pm_waf_stat 1m;\n')
-PRELOAD = 'package.loaded["pmpanel_waf"] = assert(loadfile("%s"))()\n'
+# Runs in the OpenResty master on every real config load (start / reload; ``nginx -t``
+# does not run init_by_lua). The marker tells the panel that the new hooks were
+# actually loaded: a failing init_by_lua makes a reload keep the old config
+# while the signal itself still exits 0.
+PRELOAD = '''package.loaded["pmpanel_waf"] = assert(loadfile("%(engine)s"))()
+do
+    local f = io.open("%(marker)s", "w")
+    if f then f:write("%(build)s") f:close() end
+end
+'''
+BUILD_RE = re.compile(r'f:write\("([0-9a-f]{16})"\)')
+PROBE_CONF = '''daemon off;
+master_process off;
+worker_processes 1;
+error_log @TMP@/logs/error.log error;
+pid @TMP@/logs/nginx.pid;
+events { worker_connections 64; }
+http {
+    access_log off;
+    client_body_temp_path @TMP@/tmp/body;
+    proxy_temp_path @TMP@/tmp/proxy;
+    fastcgi_temp_path @TMP@/tmp/fastcgi;
+    uwsgi_temp_path @TMP@/tmp/uwsgi;
+    scgi_temp_path @TMP@/tmp/scgi;
+    lua_package_path "@LUA@/?.lua;@LUALIB@/?.lua;;";
+    lua_package_cpath "@LUA@/?.so;@LUALIB@/?.so;;";
+@DICTS@
+    init_by_lua_block {
+        package.loaded["pmpanel_waf"] = assert(loadfile("@ENGINE@"))()
+    }
+    init_worker_by_lua_block {
+        local ok, err = pcall(package.loaded["pmpanel_waf"].init_worker)
+        package.loaded["pm_waf_probe"] = ok and "ok" or ("init_worker: " .. tostring(err))
+    }
+    server {
+        listen 127.0.0.1:@PORT@;
+        server_name @SITE@;
+        location = /__pm_waf_probe {
+            content_by_lua_block {
+                local state = package.loaded["pm_waf_probe"] or "init_worker: not run"
+                if state ~= "ok" then ngx.status = 500 ngx.say(state) return end
+                local ok, err = pcall(package.loaded["pmpanel_waf"].check)
+                if not ok then ngx.status = 500 ngx.say("check: ", tostring(err)) return end
+                ngx.say("ok")
+            }
+        }
+    }
+}
+'''
+SITE_RE = re.compile(r'^[A-Za-z0-9*._-]{1,253}$')
 # Each phase file is a concatenation of every plugin's fragments; an error in
 # another fragment stops the rest of that file, so the worker and access hooks
 # load the engine themselves when the init hook did not run.
@@ -169,30 +225,170 @@ def installed():
     return all(hooks[k].is_file() for k in ('init', 'worker', 'access', 'conf', 'engine'))
 
 
-def _render():
-    run, ev = str(run_dir()), str(events_dir())
+def marker_path():
+    return run_dir() / 'loaded'
+
+
+def _render(run=None, ev=None):
+    run, ev = str(run or run_dir()), str(ev or events_dir())
     for p in (run, ev):
         if not SAFE_PATH.match(p):
             raise DeployError('运行目录包含不支持的字符: %s' % p)
     return engine_source().replace('__PM_WAF_RUN__', run).replace('__PM_WAF_EVENTS__', ev)
 
 
-def install(make_lua, reload_web):
-    """Write the hooks, merge the Lua phases and reload OpenResty (rollback on failure)."""
+def _free_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
+def _log_tail(path, limit=600):
+    try:
+        lines = Path(path).read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return ''
+    keep = [l for l in lines if '[notice]' not in l and '[info]' not in l and l.strip()]
+    return '\n'.join(keep)[-limit:]
+
+
+def probe(nginx, source, site='_', timeout=10):
+    """Start a throw-away OpenResty with the new engine (own prefix, port, runtime
+    copies) and make one request through it: the engine must load, run
+    init_worker and check() without error. Nothing of the live setup is touched.
+    Raises DeployError with the reason."""
+    nginx = str(nginx)
+    if not os.path.isfile(nginx):
+        raise DeployError('未找到 OpenResty: %s' % nginx)
+    tmp = tempfile.mkdtemp(prefix='pm_waf_probe_')
+    proc = None
+    try:
+        for d in ('conf', 'logs', 'tmp', 'run', 'events'):
+            os.mkdir(os.path.join(tmp, d), 0o700)
+        if not SAFE_PATH.match(tmp):
+            raise DeployError('临时目录包含不支持的字符: %s' % tmp)
+        live_run = run_dir()
+        if live_run.is_dir():
+            for name in ('active.json', 'active.ver', 'geo.json'):
+                f = live_run / name
+                if f.is_file() and not f.is_symlink():
+                    shutil.copyfile(str(f), os.path.join(tmp, 'run', name))
+        engine = os.path.join(tmp, 'engine.lua')
+        with open(engine, 'w', encoding='utf-8') as f:
+            f.write(source.replace(str(run_dir()), tmp + '/run').replace(str(events_dir()), tmp + '/events'))
+        port = _free_port()
+        lualib = server_dir() / 'openresty/lualib'
+        conf = (PROBE_CONF.replace('@TMP@', tmp).replace('@LUA@', str(lua_dir())).replace('@LUALIB@', str(lualib))
+                .replace('@DICTS@', DICTS).replace('@ENGINE@', engine).replace('@PORT@', str(port))
+                .replace('@SITE@', site if SITE_RE.match(site or '') else '_'))
+        conf_path = os.path.join(tmp, 'conf', 'nginx.conf')
+        with open(conf_path, 'w', encoding='utf-8') as f:
+            f.write(conf)
+        proc = subprocess.Popen([nginx, '-p', tmp + '/', '-c', conf_path], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request('http://127.0.0.1:%d/__pm_waf_probe' % port, headers={'Host': site or '_'})
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                out = proc.stdout.read().decode('utf-8', 'replace') if proc.stdout else ''
+                raise DeployError('新引擎无法启动 OpenResty(退出码 %d): %s' % (
+                    proc.returncode, (_log_tail(os.path.join(tmp, 'logs/error.log')) or out).strip()[-600:]))
+            try:
+                with opener.open(req, timeout=2) as resp:
+                    body = resp.read(2000).decode('utf-8', 'replace').strip()
+                if body == 'ok':
+                    # the engine fails open and only logs its own errors: those count as failures here
+                    log = _log_tail(os.path.join(tmp, 'logs/error.log'), 4000)
+                    # rule/policy problems (bad user regex, policy file) are reported elsewhere and handled
+                    bad = [l for l in log.splitlines() if 'pm_waf' in l and ('[error]' in l or '[crit]' in l)
+                           and 'bad pattern' not in l and 'invalid policy' not in l]
+                    if bad:
+                        raise DeployError('新引擎自检时报错: %s' % '\n'.join(bad)[-600:])
+                    return True
+                raise DeployError('新引擎自检失败: %s' % body[:600])
+            except urllib.error.HTTPError as e:
+                body = e.read(2000).decode('utf-8', 'replace').strip()
+                raise DeployError('新引擎自检失败: %s %s' % (
+                    body[:400], _log_tail(os.path.join(tmp, 'logs/error.log'), 300)))
+            except (urllib.error.URLError, OSError):
+                time.sleep(0.2)
+        raise DeployError('新引擎自检超时: %s' % _log_tail(os.path.join(tmp, 'logs/error.log')))
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(5)
+        if proc is not None and proc.stdout:
+            proc.stdout.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def wait_loaded(build, timeout=10):
+    """After a reload: wait until the OpenResty master has loaded the hooks of this build."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if marker_path().read_text().strip() == build:
+                return True
+        except OSError:
+            pass
+        time.sleep(0.25)
+    err = server_dir() / 'openresty/nginx/logs/error.log'
+    detail = '\n'.join(l for l in _log_tail(err, 4000).splitlines()
+                       if 'init_by_lua' in l or 'pm_waf' in l or '[emerg]' in l)[-400:]
+    raise DeployError('OpenResty 没有加载新的配置(初始化阶段出错, 重载未生效)%s' % (': ' + detail if detail else ''))
+
+
+def deployed_build():
+    try:
+        m = BUILD_RE.search(hook_paths()['init'].read_text(encoding='utf-8'))
+    except OSError:
+        return ''
+    return m.group(1) if m else ''
+
+
+def loaded_build():
+    try:
+        return marker_path().read_text().strip()
+    except OSError:
+        return ''
+
+
+def install(make_lua, reload_web, nginx=None, site='_', wait=10):
+    """Write the hooks, merge the Lua phases and reload OpenResty (rollback on failure).
+
+    With ``nginx`` (the OpenResty binary) the new engine is first tried in a
+    separate OpenResty instance, and after the reload the live master must
+    report loading this build; otherwise everything is restored."""
     if not (lua_dir() / 'lua.conf').is_file():
         raise DeployError('未检测到 OpenResty 或面板 Lua 接入配置(请先在应用市场安装 OpenResty)')
     hooks = hook_paths()
+    source = _render()
+    build = secrets.token_hex(8)
+    if nginx:
+        prepare_dirs()
+        probe(nginx, source, site)
     saved = snapshot(list(hooks.values()) + merged_paths())
     try:
         prepare_dirs()
-        store.atomic_write(hooks['engine'], _render(), 0o644)
-        store.atomic_write(hooks['init'], PRELOAD % hooks['engine'], 0o644)
+        store.atomic_write(hooks['engine'], source, 0o644)
+        store.atomic_write(hooks['init'], PRELOAD % {'engine': hooks['engine'], 'marker': marker_path(),
+                                                     'build': build}, 0o644)
         loader = LOADER % hooks['engine']
         store.atomic_write(hooks['worker'], WORKER % loader, 0o644)
         store.atomic_write(hooks['access'], ACCESS % loader, 0o644)
         store.atomic_write(hooks['conf'], DICTS, 0o644)
         make_lua()
         reload_web()
+        if nginx:
+            wait_loaded(build, wait)
     except Exception as e:
         # the merged phase files are part of the snapshot, so restoring is enough
         restore(saved)
@@ -245,6 +441,8 @@ def diagnose(nginx_test=None):
         'hooks': {k: v.is_file() for k, v in hooks.items()},
         'installed': installed(),
         'outdated': installed() and engine_outdated(),
+        # the live OpenResty master has loaded the hooks written by the last deploy
+        'config_loaded': (loaded_build() == deployed_build()) if installed() and deployed_build() else None,
         'policy': (run / 'active.json').is_file(),
         'conflicts': conflicts(),
         'events_writable': False,

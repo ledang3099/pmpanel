@@ -1,6 +1,8 @@
 import json
 import os
+import re
 import unittest
+from unittest import mock
 
 from waf_helper import WafTestCase
 
@@ -34,6 +36,28 @@ class FakePanel(SV.Panel):
 
     def write_log(self, msg):
         self.logs.append(msg)
+
+
+class LoadingPanel(FakePanel):
+    """Like OpenResty: a reload runs the init hook, which writes the load marker (unless broken)."""
+    broken_live = False
+
+    def nginx_bin(self):
+        return '/fake/openresty'
+
+    def reload_web(self):
+        super().reload_web()
+        if self.broken_live:
+            return  # the master keeps the old config; the signal still "succeeds"
+        init = D.hook_paths()['init']
+        if init.is_file():
+            m = re.search(r'io.open\("([^"]+)", "w"\)[^\n]*\n?.*?f:write\("([0-9a-f]+)"\)', init.read_text(), re.S)
+            if m:
+                with open(m.group(1), 'w') as f:
+                    f.write(m.group(2))
+
+
+NGINX = '/www/server/openresty/nginx/sbin/nginx'
 
 
 class WafDeployTests(WafTestCase):
@@ -94,6 +118,56 @@ class WafDeployTests(WafTestCase):
         self.assertEqual(before, after)
         self.assertFalse(D.hook_paths()['conf'].exists())
         self.assertFalse(P.load_config()['on'])
+
+    def test_failed_probe_touches_nothing(self):
+        self.panel = LoadingPanel(self.tmp)
+        SV.set_panel(self.panel)
+        before = {p: p.read_bytes() for p in self.lua.rglob('*') if p.is_file()}
+        with mock.patch.object(D, 'probe', side_effect=D.DeployError('新引擎无法启动 OpenResty')) as pr:
+            with self.assertRaises(D.DeployError):
+                SV.set_enabled(True)
+        pr.assert_called_once()
+        self.assertEqual(pr.call_args[0][0], '/fake/openresty')
+        self.assertEqual(before, {p: p.read_bytes() for p in self.lua.rglob('*') if p.is_file()})
+        self.assertEqual(self.panel.reloads, 0)
+
+    def test_live_load_is_confirmed(self):
+        self.panel = LoadingPanel(self.tmp)
+        SV.set_panel(self.panel)
+        with mock.patch.object(D, 'probe', return_value=True):
+            SV.set_enabled(True)
+        self.assertTrue(D.installed())
+        self.assertTrue(D.deployed_build())
+        self.assertEqual(D.loaded_build(), D.deployed_build())
+        self.assertTrue(D.diagnose()['config_loaded'])
+
+    def test_reload_that_keeps_old_config_rolls_back(self):
+        self.panel = LoadingPanel(self.tmp)
+        SV.set_panel(self.panel)
+        with mock.patch.object(D, 'probe', return_value=True):
+            SV.set_enabled(True)
+        good = {p: p.read_bytes() for p in self.lua.rglob('*') if p.is_file()}
+        self.panel.broken_live = True
+        real_wait = D.wait_loaded
+        with mock.patch.object(D, 'probe', return_value=True), \
+                mock.patch.object(D, 'wait_loaded', lambda build, timeout=10: real_wait(build, 0.3)):
+            with self.assertRaises(D.DeployError) as ctx:
+                SV.reinstall()
+        self.assertIn('没有加载新的配置', str(ctx.exception))
+        self.assertEqual(good, {p: p.read_bytes() for p in self.lua.rglob('*') if p.is_file()})
+        self.assertEqual(D.loaded_build(), D.deployed_build())  # still the previous, working build
+
+    @unittest.skipUnless(os.path.isfile(NGINX) and os.geteuid() == 0, 'needs OpenResty')
+    def test_probe_with_real_openresty(self):
+        D.prepare_dirs()
+        self.assertTrue(D.probe(NGINX, D._render()))
+        src = D._render()
+        for bad in (src.replace('local M = {}', 'local M = {', 1),
+                    src.replace('local M = {}', 'local M = {}\nerror("broken build")', 1),
+                    src.replace('function M.init_worker()', 'function M.init_worker()\n    error("broken worker")', 1),
+                    src.replace('local function check()', 'local function check()\n    error("broken check")', 1)):
+            with self.assertRaises(D.DeployError):
+                D.probe(NGINX, bad)
 
     def test_requires_openresty_and_refuses_symlinks(self):
         (self.lua / 'lua.conf').unlink()
