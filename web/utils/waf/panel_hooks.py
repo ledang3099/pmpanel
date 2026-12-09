@@ -38,6 +38,9 @@ class PanelHooks(service.Panel):
                 out[dom] = parent
         return out
 
+    def nginx_bin(self):
+        return mw.getServerDir() + '/openresty/nginx/sbin/nginx'
+
     def make_lua(self):
         mw.opLuaMakeAll()
 
