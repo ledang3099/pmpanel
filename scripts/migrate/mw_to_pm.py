@@ -712,6 +712,26 @@ def firstEntries(entries):
     return list(first.values())
 
 
+CRON_SPOOLS = ('/var/spool/cron/crontabs/root', '/var/spool/cron/root')
+
+
+def reloadCronIfRestored(paths):
+    '''还原了 crontab 文件时, 让 cron 重新读取(只改文件内容不会被 Debian/Ubuntu 的 cron 发现)'''
+    restored = [p for p in paths if p in CRON_SPOOLS and os.path.isfile(p)]
+    for p in restored:
+        try:
+            os.utime(os.path.dirname(p))
+        except OSError:
+            pass
+    if not restored:
+        return
+    for unit in ('cron', 'crond'):
+        r = subprocess.run(['systemctl', 'try-restart', unit + '.service'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode == 0:
+            return
+
+
 def cmdRestore(a):
     manifest_path = os.path.join(a.backup, 'manifest.json')
     if not os.path.exists(manifest_path):
@@ -721,6 +741,7 @@ def cmdRestore(a):
         manifest = json.load(f)
     entries = firstEntries(manifest)
     failed = restoreEntries(entries)
+    reloadCronIfRestored([e['path'] for e in entries])
     out({'restored': [e['path'] for e in entries], 'failed': failed})
     return 1 if failed else 0
 
@@ -847,34 +868,33 @@ def postCron(report, backup_dir, manifest):
             orphans.append(fn)
     report['cron_orphans_removed'] = orphans
 
-    # root crontab: 删除指向孤儿脚本的行, 列出其他非面板行
-    spool = None
-    for f in ('/var/spool/cron/crontabs/root', '/var/spool/cron/root'):
-        if os.path.exists(f):
-            spool = f
+    # root crontab: 删除指向孤儿脚本的行, 列出其他非面板行(通过 crontab 命令读写, cron 会立即生效)
+    import utils.root_crontab as root_crontab
     other = []
-    if spool:
-        with open(spool) as f:
-            lines = f.read().splitlines()
-        keep = []
-        removed = []
-        for line in lines:
-            m = re.search(r'/www/server/cron/([^\s>]+)', line)
-            if m and m.group(1) not in echos and not line.lstrip().startswith('#'):
-                removed.append(line)
-                continue
-            if 'mdserver-web' in line:
-                removed.append(line)
-                continue
-            if line.strip() and not line.lstrip().startswith('#') and not m and 'acme.sh' not in line:
-                other.append(line)
-            keep.append(line)
-        if removed:
-            backupFile(backup_dir, spool, manifest)
-            with open(spool, 'w') as f:
-                f.write('\n'.join(keep) + '\n')
-            cron.crondReload()
-        report['crontab_lines_removed'] = removed
+    try:
+        lines = root_crontab.read().splitlines()
+    except Exception as e:
+        lines = []
+        report['crontab_error'] = str(e)
+    keep = []
+    removed = []
+    for line in lines:
+        m = re.search(r'/www/server/cron/([^\s>]+)', line)
+        if m and m.group(1) not in echos and not line.lstrip().startswith('#'):
+            removed.append(line)
+            continue
+        if 'mdserver-web' in line:
+            removed.append(line)
+            continue
+        if line.strip() and not line.lstrip().startswith('#') and not m and 'acme.sh' not in line:
+            other.append(line)
+        keep.append(line)
+    if removed:
+        for spool in root_crontab.SPOOL_FILES:
+            if os.path.isfile(spool):
+                backupFile(backup_dir, spool, manifest)
+        root_crontab.write('\n'.join(keep) + '\n')
+    report['crontab_lines_removed'] = removed
     report['crontab_lines_to_review'] = other
 
 

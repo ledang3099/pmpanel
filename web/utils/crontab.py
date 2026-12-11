@@ -13,10 +13,13 @@ import time
 import json
 import threading
 import multiprocessing
+import shutil
+import subprocess
 from shlex import quote
 
 import core.mw as mw
 import thisdb
+import utils.root_crontab as root_crontab
 from utils.plugin import plugin as MwPlugin
 
 
@@ -269,27 +272,12 @@ class crontab(object):
     def removeForCrond(self, echo):
         if mw.isAppleSystem():
             return True
-
-        cron_file = [
-            '/var/spool/cron/crontabs/root',
-            '/var/spool/cron/root',
-        ]
-
-        file = ''
-        for i in cron_file:
-            if os.path.exists(i):
-                file = i
-
-
-        if file == '':
+        script = mw.getServerDir() + '/cron/' + str(echo)
+        try:
+            root_crontab.remove_matching(lambda line: root_crontab.references(line, script))
+        except (root_crontab.CrontabError, OSError, subprocess.SubprocessError) as e:
+            mw.writeFileLog('removeForCrond: ' + str(e))
             return False
-
-        content = mw.readFile(file)
-        rep = ".+" + str(echo) + ".+\n"
-        content = re.sub(rep, "", content)
-        if not mw.writeFile(file, content):
-            return False
-        self.crondReload()
         return True
 
     def getCrontabList(self,
@@ -305,6 +293,8 @@ class crontab(object):
 
         # backup hook
         rdata['backup_hook'] = thisdb.getOptionByJson('hook_backup', type='hook', default=[])
+        # 系统 cron 服务没运行时, 所有计划任务都不会执行, 页面上给出提示
+        rdata['cron_running'] = mw.isAppleSystem() or root_crontab.daemon_running()
         return rdata
 
     def getCrondCycle(self, params):
@@ -483,8 +473,9 @@ fi''' % (mw.getPanelDir(),)
             if stype.find('database_') > -1:
                 stype = 'database'
 
-            root_dir = "cd " + mw.getPanelDir()
-            head_scripts = head + root_dir + " && source bin/activate "
+            # 脚本头部已在 bin/activate 存在时激活面板的 Python 环境
+            root_dir = "cd " + quote(mw.getPanelDir())
+            head_scripts = head + root_dir + " "
 
             wheres = {
                 'path': head_scripts + " && python3 " + "scripts/backup.py path " + param['sname'] + " " + str(param['save']) + " " + str(param['echo']), 
@@ -512,7 +503,8 @@ fi''' % (mw.getPanelDir(),)
                 wheres['database'] = head_scripts + " && python3 " + cfile + " database " + param['sname'] + "@" + param["sbody"] + " " + str(param['save'])
 
             shell = wheres[stype]
-            if param['backup_to'] != 'localhost' and stype in ('path', 'site', 'database'):
+            # 备份失败时以失败退出, 日志里不再显示 Successful
+            if stype in ('path', 'site', 'database', 'logs', 'rememory'):
                 shell += " || exit $?"
             shell += '''
 echo "----------------------------------------------------------------------------"
@@ -542,52 +534,23 @@ echo "--------------------------------------------------------------------------
             shell = shell.replace(k, '[***]')
         return shell
 
-    # 将Shell脚本写到文件
+    # 将计划任务写入 root 的 crontab(通过系统 crontab 命令, cron 会立即重新加载)
     def writeShell(self, bash_script):
         if mw.isAppleSystem():
             return mw.returnData(True, 'ok')
+        try:
+            root_crontab.add_line(str(bash_script))
+        except (root_crontab.CrontabError, OSError, subprocess.SubprocessError) as e:
+            mw.writeFileLog('writeShell: ' + str(e))
+            return mw.returnData(False, '写入系统计划任务失败: ' + str(e))
+        return mw.returnData(True, 'ok')
 
-        if not os.path.exists("/var/spool/cron/crontabs"):
-            mw.execShell("mkdir -p /var/spool/cron/crontabs")
-
-        file = '/var/spool/cron/crontabs/root'
-        sys_os = mw.getOs()
-        sys_name = mw.getOsName()
-        if sys_os == 'darwin':
-            file = '/etc/crontab'
-        elif sys_name.startswith("freebsd"):
-            file = '/var/cron/tabs/root'
-        # elif sys_name.startswith("ubuntu"):
-        #     file = '/var/spool/cron/root'
-
-        if not os.path.exists(file):
-            mw.writeFile(file, '')
-        content = mw.readFile(file)
-        if not content:
-            content = ''
-        # if not content:
-        #     return mw.returnData(False, '计划任务配置文件不存在?') 
-        content += str(bash_script) + "\n"
-        if mw.writeFile(file, content):
-            if not os.path.exists(file):
-                mw.execShell("chmod 600 '" + file +"' && chown root.root " + file)
-            else:
-                mw.execShell("chmod 600 '" + file +"' && chown root.crontab " + file)
-            return mw.returnData(True, 'ok')
-        return mw.returnData(False, '文件写入失败,是否开启系统加固功能!')
-
-    # 重载配置
+    # 重载配置: crontab 命令已通知 cron, 这里只在没有 crontab 命令时重启 cron 服务
     def crondReload(self):
         if mw.isAppleSystem():
-            if os.path.exists('/etc/crontab'):
-                pass
-        else:
-            if os.path.exists('/etc/init.d/crond'):
-                mw.execShell('/etc/init.d/crond reload')
-            elif os.path.exists('/etc/init.d/cron'):
-                mw.execShell('service cron restart')
-            else:
-                mw.execShell("systemctl reload crond")
+            return
+        if not shutil.which('crontab'):
+            root_crontab.reload()
 
     def syncToCrond(self, cron_id):
         info = thisdb.getCrond(cron_id)
@@ -604,7 +567,9 @@ echo "--------------------------------------------------------------------------
         cron_path = mw.getServerDir() + '/cron'
         cron_name = self.getShell(info)
         cmd += ' ' + cron_path + '/' + cron_name + ' >> ' + cron_path + '/' + cron_name + '.log 2>&1'
-        self.writeShell(cmd)
+        self.removeForCrond(cron_name)
+        if not self.writeShell(cmd)['status']:
+            return False
         self.crondReload()
         return True
 

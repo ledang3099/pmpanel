@@ -17,6 +17,7 @@ if os.path.exists(web_dir):
     os.chdir(web_dir)
 
 import core.mw as mw
+import utils.root_crontab as root_crontab
 
 
 app_debug = False
@@ -1505,12 +1506,7 @@ class mainClass(object):
 
      # 重启cron服务
     def crondReload(self):
-        if os.path.exists('/etc/init.d/crond'):
-            mw.execShell('/etc/init.d/crond reload')
-        elif os.path.exists('/etc/init.d/cron'):
-            mw.execShell('service cron restart')
-        else:
-            mw.execShell("systemctl reload crond")
+        root_crontab.reload()
 
     # 外部接口，删除计划任务
     def remove_cron(self, get):
@@ -1524,11 +1520,12 @@ class mainClass(object):
         for i in range(len(cronList)):
             if i == index: continue
             toCron.append(cronList[i]['command'])
-        cronStr = "\n".join(toCron) + "\n\n"
-        filename = self.get_cron_file()
-        mw.writeFile(filename, cronStr)
-        mw.execShell("chmod 600 " + filename)
-        self.crondReload()
+        cronStr = "\n".join(toCron) + "\n"
+        # 通过 crontab 命令安装, cron 会立即重新加载(直接改文件在 Debian/Ubuntu 上不会生效)
+        try:
+            root_crontab.write(cronStr)
+        except Exception as e:
+            return mw.returnData(False, '删除失败: ' + str(e))
         return mw.returnData(True, '删除成功!')
 
     # 外部接口 强制结束会话
