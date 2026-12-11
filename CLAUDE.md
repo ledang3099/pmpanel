@@ -47,6 +47,10 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
   终端和 WebSSH 都依赖它。线程数 32, 不按请求数重启进程。
 - 终端页 Socket.IO 使用长轮询; 输入需合并发送(否则超过 engine.io 单包上限会丢字)。
 - 插件回调模块会按文件修改时间自动重新加载(`web/utils/plugin.py`)。
+- 应用市场「更新」: 安装/更新任务成功后由 `web/utils/plugin_revision.py` 在 `data/plugin_revision/` 记录插件部署文件的指纹
+  (install.sh、对应 versions/<版本>/、模板等 + info.json 中该版本的上游发行版; 不含面板实时读取的 .py、index.html、js/)。
+  指纹变化即显示"有更新"; `/plugins/update` 不卸载, 插件支持 upgrade 的走 `install.sh upgrade`, 否则原地重新执行 `install.sh install`。
+  旧安装没有记录, 首次显示时以当前指纹为基线。
 
 ## 测试
 
@@ -64,7 +68,7 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
 
 ## 待办 / 已知事项
 
-- 已发布 Release 1.2.0、1.2.1、1.2.3、1.2.5、1.2.6、1.2.7; 下一个要发布的是 1.2.8(含 PR #26 防火墙栏目、#28 修复 Issue #27 的部署校验与端口规则归属; 装过 #26 旧构建的环境升级后需在「部署诊断 → 重新部署」同步 Lua 引擎)。残留的 `1.22` 标签可在 Tags 页面删除。
+- 已发布 Release 1.2.0、1.2.1、1.2.3、1.2.5、1.2.6、1.2.7; 下一个要发布的是 1.2.8(含 PR #26 防火墙栏目、#28 修复 Issue #27 的部署校验与端口规则归属; 以及应用市场更新按钮、网站统计日志列表修复; 装过 #26 旧构建的环境升级后需在「部署诊断 → 重新部署」同步 Lua 引擎)。残留的 `1.22` 标签可在 Tags 页面删除。
 - 已合并可删除的分支: `update/plugin-runtime-verification`, `update/plugin-releases`, `fix/panel-audit-debian`, `feat/firewall`, `fix/waf-issue-27`
   (云端会话没有删除分支的权限, 需在 GitHub 网页上删除)。
 - 未验证: 防火墙 IPv6 屏蔽(测试容器的 ufw 未开 IPv6); PgSQL/MongoDB 页面(测试环境未安装);

@@ -110,6 +110,15 @@ def install():
     pg = MwPlugin.instance()
     return pg.install(name, version, upgrade=upgrade)
 
+# 插件更新(不卸载, 原地升级或重新执行安装脚本)
+@blueprint.route('/update', endpoint='update', methods=['POST'])
+@panel_login_required
+def update():
+    name = request.form.get('name', '')
+    version = request.form.get('version', '')
+    pg = MwPlugin.instance()
+    return pg.update(name, version)
+
 # 插件卸载
 @blueprint.route('/uninstall', endpoint='uninstall', methods=['POST'])
 @panel_login_required

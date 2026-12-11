@@ -16,6 +16,7 @@ import multiprocessing
 import shlex
 import subprocess
 import utils.security as security
+import utils.plugin_revision as plugin_revision
 import core.mw as mw
 import thisdb
 
@@ -332,8 +333,15 @@ class plugin(object):
                             return True
         return False
 
+    def revisionDir(self):
+        return mw.getPanelDir() + '/data/plugin_revision'
+
+    def isCoexist(self, info):
+        return bool(info.get('coexist')) and type(info.get('versions')) == list
+
     def install(self, name, version,
-        upgrade = None
+        upgrade = None,
+        update = False,
     ):
         if name.strip() == '':
             return mw.returnData(False, '缺少插件名称!', ())
@@ -344,24 +352,46 @@ class plugin(object):
         if not security.is_safe_name(name) or not security.is_safe_version(version):
             return mw.returnData(False, '插件名称或版本格式不正确!', ())
 
-        msg_head = '安装'
-        op_cmd = "install"
-        if upgrade is not None and upgrade is True:
-            msg_head = '更新'
-            op_cmd = "upgrade"
-
         info_file = self.__plugin_dir + '/' + name + '/' + 'info.json'
         if not os.path.exists(info_file):
             return mw.returnData(False, "配置文件不存在!", ())
 
         info_data = json.loads(mw.readFile(info_file))
+        shell = info_data.get('shell', '')
+        if not security.is_safe_name(shell):
+            return mw.returnData(False, '插件安装脚本无效!', ())
 
+        msg_head = '安装'
+        op_cmd = "install"
+        if update:
+            # 插件自带 upgrade 动作的用它(原地升级到最新补丁版本), 否则原地重新执行安装脚本;
+            # 都不会先卸载, 数据目录保留
+            msg_head = '更新'
+            op_cmd = 'upgrade' if info_data.get('upgrade') else 'install'
+        elif upgrade is not None and upgrade is True:
+            msg_head = '更新'
+            op_cmd = "upgrade"
+
+        plugin_dir = mw.getPluginDir() + '/' + name
         exec_bash = 'cd {0} && bash {1} {2} {3}'.format(
-            mw.getPluginDir() + '/'+name,
-            info_data['shell'],
+            shlex.quote(plugin_dir),
+            shlex.quote(shell),
             op_cmd,
-            version
+            shlex.quote(version)
         )
+
+        # 安装/更新成功后记录本次部署的插件版本指纹, 应用市场据此判断插件是否有更新
+        try:
+            revision = plugin_revision.current(plugin_dir, version, info_data)
+            python_bin = mw.getPanelDir() + '/bin/python3'
+            if not os.path.exists(python_bin):
+                python_bin = 'python3'
+            record = plugin_revision.record_command(
+                python_bin, os.path.abspath(plugin_revision.__file__), self.revisionDir(),
+                name, version, self.isCoexist(info_data), revision)
+            exec_bash += ' && ' + ' '.join(shlex.quote(a) for a in record)
+        except (OSError, ValueError):
+            pass
 
         self.hookInstall(info_data)
         title = '{0}[{1}-{2}]'.format(msg_head,name,version)
@@ -369,7 +399,30 @@ class plugin(object):
         mw.triggerTask()
         # 调式日志
         mw.debugLog(exec_bash)
+        if msg_head == '更新':
+            return mw.returnData(True, '已将更新任务添加到队列!')
         return mw.returnData(True, '已将安装任务添加到队列!')
+
+    # 更新已安装的插件(不卸载)
+    def update(self, name, version):
+        if not security.is_safe_name(name) or not security.is_safe_version(version) or version.strip() == '':
+            return mw.returnData(False, '插件名称或版本格式不正确!', ())
+        info = self.getPluginInfo(name)
+        if not info:
+            return mw.returnData(False, "配置文件不存在!", ())
+        versions = info['versions'] if type(info['versions']) == list else [info['versions']]
+        if version not in versions:
+            return mw.returnData(False, '插件没有这个版本!', ())
+        data = info.copy()
+        data['versions'] = version
+        pInfo = self.makePluginInfo(data)
+        if not pInfo['setup']:
+            return mw.returnData(False, '插件尚未安装!', ())
+        if str(pInfo['task']) != '1':
+            return mw.returnData(False, '该插件已有任务在执行, 请稍候!', ())
+        if not self.isCoexist(info) and type(info['versions']) == list and pInfo['setup_version'] != version:
+            return mw.returnData(False, '已安装的版本是 ' + (pInfo['setup_version'] or '未知') + '!', ())
+        return self.install(name, version, update=True)
 
     # 卸载插件
     def uninstall(self, name, version):
@@ -396,6 +449,10 @@ class plugin(object):
         self.hookUninstall(info_data)
         data = mw.execShell(exec_bash)
         self.removeIndex(name, version)
+        try:
+            plugin_revision.forget(self.revisionDir(), name, version, self.isCoexist(info_data))
+        except (OSError, ValueError):
+            pass
         mw.debugLog(exec_bash, data)
         return mw.returnData(True, '卸载执行成功!')
 
@@ -574,6 +631,25 @@ class plugin(object):
                 pInfo['setup_version'] = self.getVersion(pInfo['install_checks'])
             else:
                 pInfo['setup_version'] = mw.readFile(pInfo['install_checks']).strip()
+
+        # 插件在安装后被面板更新改动过(安装脚本、模板、对应的上游版本), 应用市场显示"有更新"
+        pInfo['update'] = False
+        if pInfo['setup'] and security.is_safe_name(info['name']):
+            # 并存插件每张卡片就是一个版本; 单版本插件以 info.json 的版本为准(版本号变了即为有更新);
+            # 多版本插件以安装时写入的 version.pl 为准
+            if type(info['versions']) == str:
+                setup_ver = info['versions']
+            else:
+                setup_ver = pInfo['setup_version']
+            full = self.getPluginInfo(info['name']) or info
+            versions = full['versions'] if type(full['versions']) == list else [full['versions']]
+            if setup_ver in versions and security.is_safe_version(setup_ver):
+                try:
+                    pInfo['update'] = plugin_revision.state(
+                        self.revisionDir(), self.__plugin_dir + '/' + info['name'], info['name'], setup_ver,
+                        coexist, full, str(pInfo['task']) == '1')
+                except (OSError, ValueError):
+                    pInfo['update'] = False
 
         if 'install_pre_inspection' in info:
             pInfo['install_pre_inspection'] = info['install_pre_inspection']
