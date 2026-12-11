@@ -134,6 +134,13 @@ function getCronData(page){
 			}
 		}
 		$('#cronbody').html(cbody);
+		// 系统 cron 服务没有运行时, 所有计划任务都不会执行
+		$('#cron-daemon-warn').remove();
+		if (rdata.cron_running === false) {
+			$('#cronbody').closest('table').before('<div id="cron-daemon-warn" class="alert alert-danger" style="margin:0 0 10px">' +
+				'系统 cron 服务没有运行, 计划任务不会执行。请在终端执行 <code>systemctl enable --now cron</code>' +
+				'(CentOS/Alma/Rocky 为 <code>crond</code>)后刷新本页。</div>');
+		}
 		$('#softPage').html(rdata.page);
 
 		// $('.start_task').unbind('click').click(function(){});

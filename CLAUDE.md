@@ -51,6 +51,9 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
   (install.sh、对应 versions/<版本>/、模板等 + info.json 中该版本的上游发行版; 不含面板实时读取的 .py、index.html、js/)。
   指纹变化即显示"有更新"; `/plugins/update` 不卸载, 插件支持 upgrade 的走 `install.sh upgrade`, 否则原地重新执行 `install.sh install`。
   旧安装没有记录, 首次显示时以当前指纹为基线。
+- root 的 crontab 只能通过 `web/utils/root_crontab.py`(系统 `crontab` 命令)读写, 不要直接改 `/var/spool/cron/...`:
+  Debian/Ubuntu 的 cron 不会发现原地改写的文件, RHEL 系 cronie 读的是 `/var/spool/cron/root`。
+  面板启动时会把旧版本写进"cron 不读的文件"里的任务并入生效的 crontab 并重装一次。
 
 ## 测试
 
