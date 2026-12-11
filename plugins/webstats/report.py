@@ -43,6 +43,63 @@ def files(path):
     return [p for p in (path / "logs.db", path / "history_logs.db") if p.is_file() and not p.is_symlink()]
 
 
+# Columns of web_logs in conf/init.sql. history_logs.db files written by older releases can lack some
+# of them or order them differently, so never UNION them with "SELECT *".
+LOG_COLUMNS = ("time", "scheme", "ip", "domain", "server_name", "method", "is_spider", "protocol",
+               "status_code", "request_headers", "ip_list", "client_port", "body_length", "user_agent",
+               "referer", "request_time", "uri")
+LOG_DEFAULTS = {"referer": "''", "request_headers": "''", "ip_list": "''", "client_port": "-1", "is_spider": "0"}
+SCHEMA = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
+def log_columns(execute, schema):
+    """Columns of <schema>.web_logs; execute(sql, params) returns a cursor, or an error string."""
+    if not SCHEMA.fullmatch(schema):
+        raise ValueError("invalid schema")
+    try:
+        result = execute(f"PRAGMA {schema}.table_info(web_logs)", ())
+        rows = [] if isinstance(result, str) else result.fetchall()
+    except sqlite3.Error:
+        rows = []
+    names = set()
+    for row in rows:
+        name = row[1].decode() if isinstance(row[1], bytes) else row[1]
+        names.add(name)
+    return names
+
+
+def log_select(schema, available):
+    """SELECT of every LOG_COLUMNS column, defaulting the ones this database lacks; None if unusable."""
+    if not SCHEMA.fullmatch(schema) or "time" not in available:
+        return None
+    columns = [c if c in available else f"{LOG_DEFAULTS.get(c, 'NULL')} AS {c}" for c in LOG_COLUMNS]
+    return f"SELECT {','.join(columns)} FROM {schema}.web_logs"
+
+
+def log_source(execute, path, history=True):
+    """FROM source for the access log pages on an open logs.db connection.
+
+    Returns None to keep the plain web_logs table: logs.db has every column and there is no usable
+    history database. A history database that cannot be attached or has no web_logs table is skipped
+    instead of failing the whole page.
+    """
+    current = log_columns(execute, "main")
+    main = log_select("main", current)
+    if main is None:
+        return None
+    parts = [main]
+    file = path / "history_logs.db"
+    if history and file.is_file() and not file.is_symlink():
+        attached = execute("ATTACH DATABASE ? AS history_logs", (str(file),))
+        if not isinstance(attached, str):
+            old = log_select("history_logs", log_columns(execute, "history_logs"))
+            if old is not None:
+                parts.append(old)
+    if len(parts) == 1 and set(LOG_COLUMNS) <= current:
+        return None
+    return "(" + " UNION ALL ".join(parts) + ")"
+
+
 @contextmanager
 def maintenance(path):
     parent = path.parent
@@ -86,18 +143,24 @@ def retain(path, cutoff, aggregate_cutoff):
 
 
 def details(path, start, end):
+    empty = {"logged": 0, "unique_ip": 0, "estimated_uv": 0, "http4xx": 0, "http5xx": 0,
+             "avg_ms": None, "recent_qps": 0, "top_paths": [], "top_sources": []}
     sources = files(path)
     if not sources:
-        return {"logged": 0, "unique_ip": 0, "estimated_uv": 0, "http4xx": 0, "http5xx": 0,
-                "avg_ms": None, "recent_qps": 0, "top_paths": [], "top_sources": []}
+        return empty
     with closing(sqlite3.connect("file::memory:", timeout=10, uri=True)) as db:
         db.row_factory = sqlite3.Row
         selections = []
         args = []
         for i, file in enumerate(sources):
             db.execute(f"ATTACH DATABASE ? AS db{i}", (file.as_uri() + "?mode=ro",))
-            selections.append(f"SELECT * FROM db{i}.web_logs WHERE time>=? AND time<?")
+            select = log_select(f"db{i}", log_columns(db.execute, f"db{i}"))
+            if select is None:
+                continue
+            selections.append(f"{select} WHERE time>=? AND time<?")
             args.extend((start, end))
+        if not selections:
+            return empty
         source = "(" + " UNION ALL ".join(selections) + ")"
         row = db.execute(f"""SELECT COUNT(*) AS logged,
             COUNT(DISTINCT NULLIF(NULLIF(ip,''),'unknown')) AS unique_ip,

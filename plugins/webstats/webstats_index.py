@@ -32,6 +32,9 @@ def getPluginDir():
 
 sys.path.append(getPluginDir() + "/class")
 from LuaMaker import LuaMaker
+if getPluginDir() not in sys.path:
+    sys.path.append(getPluginDir())
+import report
 
 
 def listToLuaFile(path, lists):
@@ -182,9 +185,10 @@ def loadDebugLogFile():
 
 def pSqliteDb(dbname='web_logs', site_name='unset', name="logs"):
 
-    db_dir = getServerDir() + '/logs/' + site_name
+    # 站点名来自请求参数: 先校验, 再用 os.makedirs 建目录(不经过 shell)
+    db_dir = str(report.directory(getServerDir(), site_name))
     if not os.path.exists(db_dir):
-        mw.execShell('mkdir -p ' + db_dir)
+        os.makedirs(db_dir, exist_ok=True)
 
     file = db_dir + '/' + name + '.db'
     if not os.path.exists(file):
@@ -693,17 +697,16 @@ def getLogsRealtimeInfo():
 
 
 def attacHistoryLogHack(conn, site_name, query_date='today'):
-    if query_date == "today":
-        return
-    db_dir = getServerDir() + '/logs/' + site_name
-    file = db_dir + '/history_logs.db'
-    if os.path.exists(file):
-        attach = "ATTACH DATABASE '" + file + "' as 'history_logs'"
-        # print(attach)
-        r = conn.originExecute(attach)
-        sql_table = "(select * from web_logs union all select * from history_logs.web_logs)"
-        # print(sql_table)
-        conn.table(sql_table)
+    # 旧版本留下的 history_logs.db 列可能少于/顺序不同于当前 web_logs,
+    # 按列名逐列合并, 缺的列用默认值补齐; 无法使用的历史库直接跳过。
+    path = report.directory(getServerDir(), site_name)
+    source = report.log_source(conn.originExecute, path, query_date != "today")
+    if source is not None:
+        conn.table(source)
+
+
+def queryFailed(result):
+    return isinstance(result, str)
 
 
 def get_logs_list(args):
@@ -715,10 +718,14 @@ def get_logs_list(args):
     if not check[0]:
         return check[1]
 
-    page = int(args['page'])
-    page_size = int(args['page_size'])
-    domain = args['site']
-    tojs = args['tojs']
+    try:
+        page = max(int(args['page']), 1)
+        page_size = min(max(int(args['page_size']), 1), 1000)
+        domain = args['site']
+        report.directory(getServerDir(), domain)
+    except (TypeError, ValueError):
+        return mw.returnJson(False, '参数错误')
+    tojs = args.get('tojs', '')
     method = args['method']
     status_code = args['status_code']
     request_time = args['request_time']
@@ -726,10 +733,19 @@ def get_logs_list(args):
     spider_type = args['spider_type']
     query_date = args['query_date']
     search_uri = args['search_uri']
-    referer = args['referer']
-    referer_url = args['referer_url']
-    ip = args['ip']
+    referer = args.get('referer', 'all')
+    referer_url = args.get('referer_url', '')
+    ip = args.get('ip', '')
     # scheme = args['scheme']
+    ranges = re.compile(r'\d{1,11}(-\d{1,11})?')
+    if query_date not in ('today', 'yesterday', 'l7', 'l30') and not re.fullmatch(r'\d{1,11}-\d{1,11}', query_date):
+        return mw.returnJson(False, '日期范围无效')
+    if request_time != 'all' and not ranges.fullmatch(request_time.strip()):
+        return mw.returnJson(False, '响应时间范围无效')
+    if request_size != 'all' and not ranges.fullmatch(request_size.strip()):
+        return mw.returnJson(False, '请求大小范围无效')
+    if spider_type not in ('normal', 'only_spider', 'no_spider') and not re.fullmatch(r'\d{1,4}', spider_type):
+        return mw.returnJson(False, '蜘蛛类型无效')
     setDefaultSite(domain)
 
     limit = str(page_size) + ' offset ' + str(page_size * (page - 1))
@@ -804,6 +820,8 @@ def get_logs_list(args):
 
     conn.changeTextFactoryToBytes()
     clist = conn.limit(limit).order('time desc').inquiry()
+    if queryFailed(clist):
+        return mw.returnJson(False, '查询日志失败: ' + clist)
     for x in range(len(clist)):
         req_line = clist[x]
         for cx in req_line:
@@ -820,7 +838,8 @@ def get_logs_list(args):
 
     count_key = "count(*) as num"
     count = conn.field(count_key).limit('').order('').inquiry()
-    # print(count)
+    if queryFailed(count):
+        return mw.returnJson(False, '查询日志失败: ' + count)
     count = count[0][count_key]
 
     end_time = time.time()
