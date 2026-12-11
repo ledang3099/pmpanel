@@ -166,6 +166,7 @@ function renderSoftCards(list, search) {
             actions = '<button type="button" class="btn btn-default btn-xs" data-act="task">查看进度</button>';
         } else if (p.setup) {
             actions = '<button type="button" class="btn btn-success btn-xs" data-act="setting">设置</button>' +
+                '<button type="button" class="btn btn-default btn-xs" data-act="update" title="不卸载, 原地更新到当前插件版本">更新</button>' +
                 '<button type="button" class="btn btn-default btn-xs" data-act="uninstall">卸载</button>';
         } else {
             actions = '<button type="button" class="btn btn-success btn-xs" data-act="install">安装</button>';
@@ -191,7 +192,9 @@ function renderSoftCards(list, search) {
                 '<div class="pm-app-tools">' + tools + '</div>' +
             '</div>' +
             '<p class="pm-app-desc" title="' + softEsc(softPlainText(p.ps)) + '">' + softEsc(softPlainText(p.ps)) + '</p>' +
-            '<div class="pm-app-foot"><span class="pm-app-upd"></span><span class="pm-app-actions">' + actions + '</span></div>' +
+            '<div class="pm-app-foot"><span class="pm-app-upd">' +
+                (p.setup && p.update && !busy ? '<button type="button" class="pm-upd-btn" data-act="update" title="插件在安装后有改动, 点击原地更新">有更新</button>' : '') +
+            '</span><span class="pm-app-actions">' + actions + '</span></div>' +
         '</div>';
     }
     $('#softStore').html(html);
@@ -222,8 +225,32 @@ $(document).on('click', '#softStore [data-act]', function(e) {
         });
     } else if (act == 'upgrade') {
         upgradeToNewVersion(p.name, p.setup_version, $(this).attr('data-new'));
+    } else if (act == 'update') {
+        var uver = p.coexist ? vers[0] : (typeof p.versions == 'string' ? p.versions : p.setup_version);
+        updatePlugin(p.name, p.title, uver, p.upgrade);
     }
 });
+
+// 更新已安装的插件: 不卸载, 插件支持 upgrade 的原地升级, 其余原地重新执行安装脚本
+function updatePlugin(name, title, version, canUpgrade) {
+    if (!version) {
+        layer.msg('无法确定已安装的版本, 请在插件设置中查看', { icon: 2 });
+        return;
+    }
+    var how = canUpgrade ? '升级到该版本的最新发行版' : '按当前插件重新执行安装脚本';
+    layer.confirm(msgTpl('更新【{1} {2}】: 不会卸载, 将{3}, 数据目录保留。<br>安装脚本可能覆盖默认配置文件, 建议先备份。确定更新吗?',
+        [softEsc(title), softEsc(version), how]), { icon: 3, closeBtn: 1, title: '更新插件' }, function() {
+        var loadT = layer.msg('正在添加到任务队列...', { icon: 16, time: 0, shade: [0.3, '#000'] });
+        $.post('/plugins/update', { name: name, version: version }, function(rdata) {
+            layer.close(loadT);
+            layer.msg(rdata.msg, { icon: rdata.status ? 1 : 2 });
+            if (rdata.status) getSList();
+        }, 'json').fail(function() {
+            layer.close(loadT);
+            layer.msg('请求失败', { icon: 2 });
+        });
+    });
+}
 
 $(document).on('click', '#softTypes .pm-store-tab', function() {
     setCookie('soft_type', $(this).attr('data-type'));

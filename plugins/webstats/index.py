@@ -668,14 +668,10 @@ def getLogsRealtimeInfo():
 
 
 def attacHistoryLogHack(conn, site_name, query_date='today'):
-    db_dir = getServerDir() + '/logs/' + site_name
-    file = db_dir + '/history_logs.db'
-    if os.path.exists(file):
-        attach = "ATTACH DATABASE ? AS history_logs"
-        conn.originExecute(attach, (file,))
-        sql_table = "(select * from web_logs union all select * from history_logs.web_logs)"
-        # print(sql_table)
-        conn.table(sql_table)
+    # 旧版本的 history_logs.db 列集合可能不同, 按列名合并, 无法使用的历史库跳过
+    source = report.log_source(conn.originExecute, report.directory(getServerDir(), site_name))
+    if source is not None:
+        conn.table(source)
 
 
 def getLogsList():
@@ -766,6 +762,8 @@ def getLogsList():
 
     conn.changeTextFactoryToBytes()
     clist = conn.limit(limit).order('time desc').inquiry()
+    if isinstance(clist, str):
+        return mw.returnJson(False, '查询日志失败: ' + clist)
 
     for x in range(len(clist)):
         req_line = clist[x]
@@ -784,7 +782,8 @@ def getLogsList():
     # print(clist)
     count_key = "count(*) as num"
     count = conn.field(count_key).limit('').order('').inquiry()
-    # print(count)
+    if isinstance(count, str):
+        return mw.returnJson(False, '查询日志失败: ' + count)
     count = count[0][count_key]
 
     data = {}
@@ -837,8 +836,12 @@ def getLogsErrorList():
     attacHistoryLogHack(conn, domain, query_date)
 
     clist = conn.limit(limit).order('time desc').inquiry()
+    if isinstance(clist, str):
+        return mw.returnJson(False, '查询日志失败: ' + clist)
     count_key = "count(*) as num"
     count = conn.field(count_key).limit('').order('').inquiry()
+    if isinstance(count, str):
+        return mw.returnJson(False, '查询日志失败: ' + count)
     count = count[0][count_key]
 
     data = {}

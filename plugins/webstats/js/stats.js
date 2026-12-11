@@ -2313,13 +2313,17 @@ function wsTableLogRequest(page){
     wsPostCallback('get_logs_list', '' ,args, function(rdata){
         $('#logs_search').attr('req','end');
         var rdata = $.parseJSON(rdata.data);
+        if (!rdata.status){
+            layer.msg(rdata.msg,{icon:2,time:3000});
+            return;
+        }
         var list = '';
         var data = rdata.data.data;
         // console.log(data);
 
         if (data.length > 0){
             for(i in data){
-                
+
                 var spider_tip = '';
                 if (data[i]['is_spider']>0){
                     spider_tip_name = spider_table[data[i]['is_spider']]
