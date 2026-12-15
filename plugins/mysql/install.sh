@@ -50,10 +50,30 @@ if [ -n "$unit_file" ] && ! grep -Fq "ExecStart=$serverPath/mysql/bin/mysqld " "
 	exit 1
 fi
 
+mysql_data_in_use() {
+	# data 目录里有文件就视为有数据, 一律不动
+	[ -d "$serverPath/mysql/data" ] && [ -n "$(ls -A "$serverPath/mysql/data" 2>/dev/null)" ]
+}
+
+if [ -d "$serverPath/mysql" ] && [ "$action" = install ] &&
+   [ ! -x "$serverPath/mysql/bin/mysqld" ] && ! mysql_data_in_use; then
+	# 上次编译/安装中途失败留下的残缺目录(没有 mysqld, 也没有数据), 清掉后重新安装
+	echo "清理上次未完成的安装: $serverPath/mysql"
+	rm -rf "$serverPath/mysql"
+fi
+
 if [ -d "$serverPath/mysql" ]; then
-	if [ "$action" != install ] || [ ! -x "$serverPath/mysql/bin/mysqld" ] ||
-	   [ "$(cat "$serverPath/mysql/version.pl" 2>/dev/null)" != "$type" ]; then
+	installed_ver=$(cat "$serverPath/mysql/version.pl" 2>/dev/null)
+	if [ "$action" != install ]; then
+		# 卸载不删除数据目录(防止误删数据), 由 uninstall_pre_inspection 提示手动删除
+		echo "MySQL 数据保留在 $serverPath/mysql, 如需彻底删除请备份后手动删除该目录"
 		exit 0
+	fi
+	if [ ! -x "$serverPath/mysql/bin/mysqld" ] || [ "$installed_ver" != "$type" ]; then
+		# 以前这里直接 exit 0: 面板显示"安装完成"但什么都没装, 进度和错误都看不到
+		echo "安装失败: $serverPath/mysql 已存在(版本: ${installed_ver:-未知}), 其中可能有数据库数据, 面板不会覆盖。" >&2
+		echo "请先备份, 然后手动删除或改名该目录(如 mv $serverPath/mysql $serverPath/mysql.bak), 再重新安装 MySQL ${type}。" >&2
+		exit 1
 	fi
 else
 	if [ "$action" = uninstall ] &&

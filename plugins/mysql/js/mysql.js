@@ -1007,8 +1007,10 @@ function importBackupProgress(file,name){
 
 function importDbExternal(file,name){
     myPost('import_db_external',{file:file,name:name}, function(data){
-        layer.msg('执行成功!');
-    });
+        var rdata = {};
+        try { rdata = $.parseJSON(data.data); } catch (e) { rdata = { status: false, msg: data.data || '导入失败' }; }
+        layer.msg(pmEsc(rdata.msg), { icon: rdata.status ? 1 : 2, time: rdata.status ? 3000 : 0, shade: 0.3, shadeClose: true });
+    }, '正在导入, 大文件可能需要较长时间...');
 }
 
 function importDbExternalProgress(file,name){

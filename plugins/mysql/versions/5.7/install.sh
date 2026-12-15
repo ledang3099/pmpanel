@@ -59,7 +59,13 @@ fi
 VERSION_ID=`cat /etc/*-release | grep VERSION_ID | awk -F = '{print $2}' | awk -F "\"" '{print $2}'`
 
 
+fail(){
+	echo "MySQL ${VERSION} 安装失败: $*" >&2
+	exit 1
+}
+
 Install_common(){
+	apt install -y rpcsvc-proto
 	apt install -y libudev-dev
 	apt install -y libtirpc-dev
 	apt install -y libssl-dev
@@ -79,10 +85,15 @@ Install_common(){
 Install_dep(){
 	Install_common
 
-	add-apt-repository -y ppa:ubuntu-toolchain-r/test
-
 	export PKG_CONFIG_PATH=/usr/lib/pkgconfig
+	# 5.7 用 gcc 13 以上编译不过, 固定用 gcc-11。Ubuntu 20.04 及以上的官方源里就有 gcc-11,
+	# 只有装不上时才添加 toolchain PPA(连 launchpad 慢或不通时会卡很久)
 	apt install -y gcc-11 g++-11
+	if [ ! -x /usr/bin/gcc-11 ] || [ ! -x /usr/bin/g++-11 ];then
+		add-apt-repository -y ppa:ubuntu-toolchain-r/test && apt update -y
+		apt install -y gcc-11 g++-11
+	fi
+	[ -x /usr/bin/gcc-11 ] && [ -x /usr/bin/g++-11 ] || fail "无法安装编译器 gcc-11/g++-11, 请检查 apt 源"
 	WHERE_DIR_GCC=/usr/bin/gcc-11
 	WHERE_DIR_GPP=/usr/bin/g++-11
 }
@@ -93,8 +104,49 @@ Install_dep_debain13(){
 	# add-apt-repository -y ppa:ubuntu-toolchain-r/test
 	export PKG_CONFIG_PATH=/usr/lib/pkgconfig
 	apt install -y gcc-12 g++-12
+	[ -x /usr/bin/gcc-12 ] && [ -x /usr/bin/g++-12 ] || fail "无法安装编译器 gcc-12/g++-12, 请检查 apt 源"
 	WHERE_DIR_GCC=/usr/bin/gcc-12
 	WHERE_DIR_GPP=/usr/bin/g++-12
+}
+
+# 下载并校验源码包; 失败直接退出(以前 wget 失败会留下空文件, 后面解压/编译全部失败却不报错)
+Download_mysql(){
+	local pkg=${mysqlDir}/mysql-boost-${VERSION}.tar.gz
+	local md5_ok=1a637fce4599d9bf5f1c81699f086274
+	if [ -f "$pkg" ] && [ "$(md5sum "$pkg" | awk '{print $1}')" = "$md5_ok" ];then
+		echo "mysql5.7 file check ok"
+		return 0
+	fi
+	rm -f "$pkg" "$pkg.tmp"
+	rm -rf ${mysqlDir}/mysql-${VERSION}
+	for url in \
+		https://cdn.mysql.com/archives/mysql-5.7/mysql-boost-${VERSION}.tar.gz \
+		https://downloads.mysql.com/archives/get/p/23/file/mysql-boost-${VERSION}.tar.gz \
+		https://cdn.mysql.com/Downloads/MySQL-5.7/mysql-boost-${VERSION}.tar.gz
+	do
+		echo "下载 $url"
+		if wget --no-check-certificate --tries=3 --timeout=60 --progress=dot:giga -O "$pkg.tmp" "$url" &&
+		   [ "$(md5sum "$pkg.tmp" | awk '{print $1}')" = "$md5_ok" ];then
+			mv "$pkg.tmp" "$pkg"
+			echo "mysql5.7 file check ok"
+			return 0
+		fi
+		echo "下载失败或校验不通过: $url"
+		rm -f "$pkg.tmp"
+	done
+	fail "源码包 mysql-boost-${VERSION}.tar.gz 下载失败, 请检查服务器能否访问 cdn.mysql.com, 或手动下载后放到 ${mysqlDir}/"
+}
+
+# 编译 5.7 很吃内存, 内存+swap 太小会在编译到一半时被系统杀掉(OOM)
+Check_memory(){
+	local mem_mb swap_mb
+	mem_mb=$(awk '/^MemTotal:/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null)
+	swap_mb=$(awk '/^SwapTotal:/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null)
+	[ -z "$mem_mb" ] && return 0
+	echo "内存 ${mem_mb}MB, swap ${swap_mb}MB"
+	if [ $((mem_mb + swap_mb)) -lt 1800 ];then
+		fail "内存+swap 只有 $((mem_mb + swap_mb))MB, 编译 MySQL 5.7 至少需要约 2GB。请先添加 swap(例如: fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile)后重试"
+	fi
 }
 
 Install_mysql()
@@ -132,7 +184,17 @@ Install_mysql()
 	fi
 	# ----- cpu end ------
 
+	Check_memory
+	# 每个编译进程按约 1GB 内存估算, 避免并发太高被 OOM 杀掉
+	MEM_SWAP_GB=$(awk '/^(MemTotal|SwapTotal):/{s+=$2} END{printf "%d", s/1024/1024}' /proc/meminfo 2>/dev/null)
+	if [ -n "${MEM_SWAP_GB}" ] && [ "${MEM_SWAP_GB}" -ge 1 ] && [ "${cpuCore}" -gt "${MEM_SWAP_GB}" ];then
+		cpuCore=${MEM_SWAP_GB}
+	fi
+	[ "${cpuCore}" -ge 1 ] 2>/dev/null || cpuCore=1
+	echo "编译并发数: ${cpuCore}"
+
 	cd ${rootPath}/plugins/mysql/lib && /bin/bash rpcgen.sh
+	which rpcgen > /dev/null 2>&1 || fail "缺少 rpcgen(rpcsvc-proto), 请检查依赖安装"
 
 	INSTALL_CMD=cmake
 	# check cmake version
@@ -144,25 +206,11 @@ Install_mysql()
 	fi
 
 
-	if [ ! -f ${mysqlDir}/mysql-boost-${VERSION}.tar.gz ];then
-		wget --no-check-certificate -O ${mysqlDir}/mysql-boost-${VERSION}.tar.gz --tries=3 https://cdn.mysql.com/archives/mysql-5.7/mysql-boost-${VERSION}.tar.gz
-	fi
+	Download_mysql
 
-	#检测文件是否损坏.
-	md5_mysql_ok=1a637fce4599d9bf5f1c81699f086274
-	if [ -f ${mysqlDir}/mysql-boost-${VERSION}.tar.gz ];then
-		md5_mysql=`md5sum ${mysqlDir}/mysql-boost-${VERSION}.tar.gz  | awk '{print $1}'`
-		if [ "${md5_mysql_ok}" = "${md5_mysql}" ]; then
-			echo "mysql5.7 file check ok"
-		else
-			# 重新下载
-			rm -rf ${mysqlDir}/mysql-${VERSION}
-			wget --no-check-certificate -O ${mysqlDir}/mysql-boost-${VERSION}.tar.gz --tries=3 https://cdn.mysql.com/archives/mysql-5.7/mysql-boost-${VERSION}.tar.gz
-		fi
-	fi
-
-	if [ ! -d ${mysqlDir}/mysql-${VERSION} ];then
-		 cd ${mysqlDir} && tar -zxvf  ${mysqlDir}/mysql-boost-${VERSION}.tar.gz
+	if [ ! -d ${mysqlDir}/mysql-${VERSION}/boost/boost_1_59_0 ];then
+		rm -rf ${mysqlDir}/mysql-${VERSION}
+		cd ${mysqlDir} && tar -zxf ${mysqlDir}/mysql-boost-${VERSION}.tar.gz || fail "解压源码包失败"
 	fi
 
 	WHERE_DIR_GCC=/usr/bin/gcc
@@ -189,6 +237,7 @@ Install_mysql()
 	if [ "${OPENSSL_VERSION}" -ge "3" ];then
 		#openssl version to high
 		cd ${rootPath}/plugins/php/lib && /bin/bash openssl_11.sh
+		[ -f $serverPath/lib/openssl11/include/openssl/ssl.h ] || fail "系统 OpenSSL 是 3.x, MySQL 5.7 需要 OpenSSL 1.1.1, 但编译 OpenSSL 1.1.1 失败(见上面的输出)"
 		export PKG_CONFIG_PATH=$serverPath/lib/openssl11/lib/pkgconfig
 		OPTIONS="-DWITH_SSL=${serverPath}/lib/openssl11"
 	fi
@@ -197,8 +246,13 @@ Install_mysql()
   	# -DCMAKE_C_FLAGS="-I/usr/include/tirpc" \
   	# -DCMAKE_CXX_FLAGS="-I/usr/include/tirpc" \
 
+	if [ -d $serverPath/mysql ];then
+		fail "$serverPath/mysql 已存在, 为保护数据不会覆盖, 请备份后手动删除或改名"
+	fi
 	if [ ! -d $serverPath/mysql ];then
-		cd ${mysqlDir}/mysql-${VERSION} && ${INSTALL_CMD} \
+		cd ${mysqlDir}/mysql-${VERSION} || fail "源码目录不存在"
+		rm -f CMakeCache.txt
+		${INSTALL_CMD} \
 		-DCMAKE_INSTALL_PREFIX=$serverPath/mysql \
 		-DMYSQL_USER=mysql \
 		-DMYSQL_TCP_PORT=3306 \
@@ -224,18 +278,21 @@ Install_mysql()
 		$OPTIONS \
 		-DCMAKE_C_COMPILER=${WHERE_DIR_GCC} \
 		-DCMAKE_CXX_COMPILER=${WHERE_DIR_GPP} \
-		-DWITH_BOOST=${mysqlDir}/mysql-${VERSION}/boost/boost_1_59_0
-		make -j${cpuCore} && make install && make clean
+		-DWITH_BOOST=${mysqlDir}/mysql-${VERSION}/boost/boost_1_59_0 || fail "cmake 配置失败, 请查看上面的错误信息"
 
-		if [ -d $serverPath/mysql ];then
-			rm -rf ${mysqlDir}/mysql-${VERSION}
-			echo '5.7' > $serverPath/mysql/version.pl
-			echo "${VERSION}安装完成"
-		else
-			# rm -rf ${mysqlDir}/mysql-${VERSION}
-			echo "${VERSION}安装失败"
-			exit 1
+		make -j${cpuCore} || fail "编译失败(内存不足时会出现 Killed signal terminated program cc1plus), 请查看上面的错误信息"
+		if ! make install;then
+			rm -rf $serverPath/mysql
+			fail "make install 失败"
 		fi
+		if [ ! -x $serverPath/mysql/bin/mysqld ];then
+			rm -rf $serverPath/mysql
+			fail "安装后找不到 $serverPath/mysql/bin/mysqld"
+		fi
+		make clean
+		rm -rf ${mysqlDir}/mysql-${VERSION}
+		echo '5.7' > $serverPath/mysql/version.pl
+		echo "${VERSION}安装完成"
 	fi
 }
 

@@ -23,10 +23,16 @@ function dbCall(func, args, cb, opts) {
     pmPost('/database/call', { name: DB.plugin, func: func, args: JSON.stringify(args || {}) }, function (r) {
         if (!r.status) { pmResult(r); return; }
         var d = r.data;
-        if (d && typeof d == 'object' && d.status === false) { layer.msg(d.msg || '操作失败', { icon: 2, time: 4000 }); return; }
-        if (d && typeof d == 'object' && (d.status === -1)) { layer.msg(d.msg || '操作失败', { icon: 2, time: 4000 }); return; }
+        if (d && typeof d == 'object' && (d.status === false || d.status === -1)) { dbFail(d.msg); return; }
         cb && cb(d);
     }, opts);
+}
+
+// 插件返回的错误(可能包含 mysql 的报错原文)转义后显示; 较长的错误(如导入失败)点击后才关闭
+function dbFail(msg) {
+    msg = String(msg || '操作失败');
+    var long = msg.length > 60;
+    layer.msg(pmEsc(msg), { icon: 2, time: long ? 0 : 4000, shade: long ? 0.3 : 0, shadeClose: true });
 }
 
 function dbRandom(n) {

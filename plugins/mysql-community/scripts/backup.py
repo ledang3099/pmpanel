@@ -96,28 +96,11 @@ class backupTools:
         mysql_root = mw.M('config').dbPos(db_path, db_name).where("id=?", (1,)).getField('mysql_root')
 
         my_conf_path = db_path + '/etc/my.cnf'
-        command = [
-            db_path + '/bin/mysqldump', '--defaults-file=' + my_conf_path,
-            '--user=root', '--set-gtid-purged=off', '--single-transaction',
-            '-q', '--default-character-set=utf8mb4', name,
-        ]
-        if table_name:
-            command.append(table_name)
-
-        with tempfile.NamedTemporaryFile(dir=backup_path, delete=False) as temporary:
-            temporary_path = temporary.name
-            try:
-                with gzip.GzipFile(fileobj=temporary, mode='wb') as archive:
-                    with subprocess.Popen(command, env=dict(os.environ, MYSQL_PWD=mysql_root),
-                                          stdout=subprocess.PIPE) as dump:
-                        shutil.copyfileobj(dump.stdout, archive)
-                        if dump.wait():
-                            raise SystemExit("数据库[{}]备份失败".format(backup_name))
-                temporary.flush()
-                os.replace(temporary_path, filename)
-            finally:
-                if os.path.exists(temporary_path):
-                    os.unlink(temporary_path)
+        from utils.mysql_import import dump_database
+        ok, msg = dump_database(db_path + '/bin/mysqldump', name, filename, password=mysql_root or '',
+                                defaults_file=my_conf_path, table=table_name, extra=['--set-gtid-purged=OFF'])
+        if not ok:
+            raise SystemExit("数据库[{}]{}".format(backup_name, msg))
 
         endDate = time.strftime('%Y/%m/%d %X', time.localtime())
         outTime = time.time() - startTime

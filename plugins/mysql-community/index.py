@@ -995,237 +995,88 @@ def rootPwd():
     return pSqliteDb('config').where('id=?', (1,)).getField('mysql_root')
 
 
-def importDbExternal():
+def _importSqlFile(kind, progress=False):
+    # 导入备份(kind=backup, 备份目录)或外部 SQL 文件(kind=external, 导入目录), 见 utils/mysql_import.py:
+    # 边解压边导入, 不带 -f, 任何错误都会返回; 导入后刷新表统计, 面板显示的大小才准确
+    from utils import mysql_import
+    args = getArgs()
+    data = checkArgs(args, ['file', 'name'])
+    if not data[0]:
+        return None, data[1]
+    file = str(args['file'])
+    name = str(args['name'])
+    if not mysql_import.valid_db_name(name):
+        return False, '数据库名不正确!'
+    if not mysql_import.valid_file_name(file):
+        return False, '文件名不正确!'
+
+    if kind == 'backup' and recognizeDbMode() == 'gtid':
+        reset_err = executeResetMaster(pMysqlDb())
+        if reset_err:
+            return False, '重置master失败: ' + reset_err
+
+    directory = getBackupDir() if kind == 'backup' else getImportDir()
+    return mysql_import.run_import(directory, file, name, getServerDir() + '/bin/mysql',
+                                   password=rootPwd() or '', defaults_file=getConf(), progress=progress)
+
+
+def _importResult(kind):
+    ok, msg = _importSqlFile(kind)
+    if ok is None:
+        return msg
+    return mw.returnJson(ok, msg)
+
+
+def _importProgressCmd(func):
+    # 在终端里执行、显示进度的导入命令
+    import shlex
+    from utils import mysql_import
     args = getArgs()
     data = checkArgs(args, ['file', 'name'])
     if not data[0]:
         return data[1]
-    if not re.match(r'^[A-Za-z0-9_.\-]{1,64}$', str(args['name'])):
-        return mw.returnJson(False, '数据库名不正确!')
-    if not re.match(r'^[A-Za-z0-9_.\-]{1,255}$', str(args['file'])) or '..' in str(args['file']):
-        return mw.returnJson(False, '文件名不正确, 只能包含字母、数字、下划线、点和连字符!')
+    file = str(args['file'])
+    name = str(args['name'])
+    if not mysql_import.valid_db_name(name) or not mysql_import.valid_file_name(file):
+        return mw.returnJson(False, '数据库名或文件名不正确!')
+    cmd = 'cd ' + shlex.quote(mw.getPanelDir()) + ' && . bin/activate && '
+    cmd += 'python3 plugins/mysql-community/index.py ' + func + ' ' + shlex.quote('file:' + file) + ' ' + shlex.quote('name:' + name)
+    return mw.returnJson(True, 'ok', cmd)
 
-    file = args['file']
-    name = args['name']
 
-    import_dir = mw.getBackupDir() + '/import/'
+def _importProgressRun(kind):
+    ok, msg = _importSqlFile(kind, progress=True)
+    if ok is None:
+        print(msg)
+        return ''
+    print(msg)
+    if not ok:
+        sys.exit(1)
+    return ''
 
-    file_path = import_dir + file
-    if not os.path.exists(file_path):
-        return mw.returnJson(False, '文件突然消失?')
 
-    exts = ['sql', 'gz', 'zip']
-    ext = mw.getFileSuffix(file)
-    if ext not in exts:
-        return mw.returnJson(False, '导入数据库格式不对!')
+def importDbExternal():
+    return _importResult('external')
 
-    tmp = file.split('/')
-    tmpFile = tmp[len(tmp) - 1]
-    tmpFile = tmpFile.replace('.sql.' + ext, '.sql')
-    tmpFile = tmpFile.replace('.' + ext, '.sql')
-    tmpFile = tmpFile.replace('tar.', '')
-
-    # print(tmpFile)
-    import_sql = ""
-    if file.find("sql.gz") > -1:
-        cmd = 'cd ' + import_dir + ' && gzip -dc ' + \
-            file + " > " + import_dir + tmpFile
-        info = mw.execShell(cmd)
-        if info[1] == "":
-            import_sql = import_dir + tmpFile
-
-    if file.find(".zip") > -1:
-        cmd = 'cd ' + import_dir + ' && unzip -o ' + file
-        mw.execShell(cmd)
-        import_sql = import_dir + tmpFile
-
-    if file.find("tar.gz") > -1:
-        cmd = 'cd ' + import_dir + ' && tar -zxvf ' + file
-        mw.execShell(cmd)
-        import_sql = import_dir + tmpFile
-
-    if file.find(".sql") > -1 and file.find(".sql.gz") == -1:
-        import_sql = import_dir + file
-
-    if import_sql == "":
-        return mw.returnJson(False, '未找SQL文件')
-
-    pwd = pSqliteDb('config').where('id=?', (1,)).getField('mysql_root')
-    sock = getSocketFile()
-
-    os.environ["MYSQL_PWD"] = pwd
-    mysql_cmd = getServerDir() + '/bin/mysql -S ' + sock + ' -uroot -p' + \
-        pwd + ' ' + name + ' < ' + import_sql
-
-    # print(mysql_cmd)
-    rdata = mw.execShell(mysql_cmd)
-    if ext != 'sql':
-        os.remove(import_sql)
-
-    if rdata[1].lower().find('error') > -1:
-        return mw.returnJson(False, rdata[1])
-
-    return mw.returnJson(True, 'ok')
 
 def importDbExternalProgress():
-    args = getArgs()
-    data = checkArgs(args, ['file', 'name'])
-    if not data[0]:
-        return data[1]
+    return _importProgressCmd('import_db_external_progress_bar')
 
-    file = args['file']
-    name = args['name']
-
-    cmd = 'cd '+mw.getServerDir()+'/pmpanel && . bin/activate && '
-    cmd += 'python3 plugins/mysql-community/index.py import_db_external_progress_bar  {"file":"'+file+'","name":"'+name+'"}'
-    return mw.returnJson(True, 'ok',cmd)
 
 def importDbExternalProgressBar():
-    args = getArgs()
-    data = checkArgs(args, ['file', 'name'])
-    if not data[0]:
-        return data[1]
+    return _importProgressRun('external')
 
-    file = args['file']
-    name = args['name']
-
-    import_dir = mw.getFatherDir() + '/backup/import/'
-
-    file_path = import_dir + file
-    if not os.path.exists(file_path):
-        return mw.returnJson(False, '文件突然消失?')
-
-    exts = ['sql', 'gz', 'zip']
-    ext = mw.getFileSuffix(file)
-    if ext not in exts:
-        return mw.returnJson(False, '导入数据库格式不对!')
-
-    tmp = file.split('/')
-    tmpFile = tmp[len(tmp) - 1]
-    tmpFile = tmpFile.replace('.sql.' + ext, '.sql')
-    tmpFile = tmpFile.replace('.' + ext, '.sql')
-    tmpFile = tmpFile.replace('tar.', '')
-
-    # print(tmpFile)
-    import_sql = ""
-    if file.find("sql.gz") > -1:
-        cmd = 'cd ' + import_dir + ' && gzip -dc ' + \
-            file + " > " + import_dir + tmpFile
-        info = mw.execShell(cmd)
-        if info[1] == "":
-            import_sql = import_dir + tmpFile
-
-    if file.find(".zip") > -1:
-        cmd = 'cd ' + import_dir + ' && unzip -o ' + file
-        mw.execShell(cmd)
-        import_sql = import_dir + tmpFile
-
-    if file.find("tar.gz") > -1:
-        cmd = 'cd ' + import_dir + ' && tar -zxvf ' + file
-        mw.execShell(cmd)
-        import_sql = import_dir + tmpFile
-
-    if file.find(".sql") > -1 and file.find(".sql.gz") == -1:
-        import_sql = import_dir + file
-
-    if import_sql == "":
-        return mw.returnJson(False, '未找SQL文件')
-
-    pwd = pSqliteDb('config').where('id=?', (1,)).getField('mysql_root')
-    sock = getSocketFile()
-
-    # option = ''
-    # mode = recognizeDbMode()
-    # if mode == 'gtid':
-    #     option = ' --set-gtid-purged=off '
-
-    my_cnf = getConf()
-    mysql_cmd = getServerDir() + '/bin/mysql --defaults-file=' + my_cnf + ' -uroot -p"' + pwd + '" -f ' + name
-    mysql_cmd_progress_bar = "pv -t -p " + import_sql + '|'+ mysql_cmd
-    print(mysql_cmd_progress_bar)
-    rdata = os.system(mysql_cmd_progress_bar)
-    return ""
 
 def importDbBackup():
-    args = getArgs()
-    data = checkArgs(args, ['file', 'name'])
-    if not data[0]:
-        return data[1]
-    if not re.match(r'^[A-Za-z0-9_.\-]{1,64}$', str(args['name'])):
-        return mw.returnJson(False, '数据库名不正确!')
-    if not re.match(r'^[A-Za-z0-9_.\-]{1,255}$', str(args['file'])) or '..' in str(args['file']):
-        return mw.returnJson(False, '文件名不正确!')
+    return _importResult('backup')
 
-    file = args['file']
-    name = args['name']
-
-    file_path = getBackupDir() + '/' + file
-    file_path_sql = getBackupDir() + '/' + file.replace('.gz', '')
-
-    if not os.path.exists(file_path_sql):
-        cmd = 'cd ' + getBackupDir() + '/ && gzip -d ' + file
-        mw.execShell(cmd)
-
-    pwd = pSqliteDb('config').where('id=?', (1,)).getField('mysql_root')
-    sock = getSocketFile()
-    mysql_cmd = getServerDir() + '/bin/mysql -S ' + sock + ' -uroot -p' + pwd + \
-        ' ' + name + ' < ' + file_path_sql
-
-    # print(mysql_cmd)
-    # os.system(mysql_cmd)
-
-    rdata = mw.execShell(mysql_cmd)
-    if rdata[1].lower().find('error') > -1:
-        return mw.returnJson(False, rdata[1])
-
-    return mw.returnJson(True, 'ok')
 
 def importDbBackupProgress():
-    args = getArgs()
-    data = checkArgs(args, ['file', 'name'])
-    if not data[0]:
-        return data[1]
+    return _importProgressCmd('import_db_backup_progress_bar')
 
-    file = args['file']
-    name = args['name']
-
-    cmd = 'cd ' + mw.getServerDir() + '/pmpanel && . bin/activate && '
-    cmd += 'python3 plugins/mysql-community/index.py import_db_backup_progress_bar {"file":"'+file+'","name":"'+name+'"}'
-    return mw.returnJson(True, 'ok',cmd)
-    # return mw.returnJson(True, 'ok')
 
 def importDbBackupProgressBar():
-    args = getArgs()
-    data = checkArgs(args, ['file', 'name'])
-    if not data[0]:
-        return data[1]
-
-    file = args['file']
-    name = args['name']
-
-    file_path = getBackupDir() + '/' + file
-    file_path_sql = getBackupDir() + '/' + file.replace('.gz', '')
-
-    if not os.path.exists(file_path_sql):
-        cmd = 'cd ' + getBackupDir() + ' && gzip -dk ' + file
-        mw.execShell(cmd)
-
-    local_mode = recognizeDbMode()
-    if local_mode == 'gtid':
-        pdb = pMysqlDb()
-        reset_err = executeResetMaster(pdb)
-        if reset_err:
-            print('重置master失败: ' + reset_err)
-
-    pwd = pSqliteDb('config').where('id=?', (1,)).getField('mysql_root')
-    sock = getSocketFile()
-
-    mysql_cmd = getServerDir() + '/bin/mysql -S ' + sock + ' -uroot -p"' + pwd + \
-        '" ' + name
-    mysql_cmd_progress_bar = "pv -t -p " + file_path_sql + '|'+ mysql_cmd
-    print(mysql_cmd_progress_bar)
-    rdata = os.system(mysql_cmd_progress_bar)
-    return ''
+    return _importProgressRun('backup')
 
 
 def deleteDbBackup():
