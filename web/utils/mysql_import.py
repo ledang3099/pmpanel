@@ -145,12 +145,13 @@ def import_sql_file(path, dbname, mysql_bin, password='', defaults_file=None, so
 
     raw = open(path, 'rb')
     chunks = _chunks(path, raw)
-    # 先读到第一段有内容的数据再启动 mysql: 空文件/解压后为空的压缩包直接报错, 不能提示"导入成功"
+    # 先读到第一段有内容的数据再启动 mysql: 空文件/解压后为空的压缩包直接报错, 不能提示"导入成功"。
+    # 前导的纯空白块直接丢弃(对 SQL 没有意义), 只保留第一个有内容的块, 内存不随空白长度增长。
     head = []
     try:
         for chunk in chunks:
-            head.append(chunk)
             if chunk.strip():
+                head.append(chunk)
                 break
         else:
             raw.close()

@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import tarfile
 import tempfile
+import tracemalloc
 import unittest
 import zipfile
 
@@ -129,6 +130,51 @@ class ImportTests(Base):
             self.assertFalse(ok, name)
             self.assertIn("空", msg, name)
         self.assertFalse(self.out.exists())
+
+    def _peak_import(self, name):
+        tracemalloc.start()
+        try:
+            result = mi.run_import(str(self.files), name, "shop", self.mysql)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        return result, peak
+
+    def _gzip_spaces(self, name, mib, tail=b""):
+        with gzip.open(self.files / name, "wb", compresslevel=1) as f:
+            block = b" " * (1024 * 1024)
+            for _ in range(mib):
+                f.write(block)
+            f.write(tail)
+
+    def test_large_whitespace_only_gzip_uses_bounded_memory(self):
+        # 全空白的压缩包: 预读时不能把空白全部留在内存里
+        self._gzip_spaces("small.sql.gz", 4)
+        self._gzip_spaces("large.sql.gz", 32)
+        peaks = []
+        for name in ("small.sql.gz", "large.sql.gz"):
+            (ok, msg), peak = self._peak_import(name)
+            self.assertFalse(ok, name)
+            self.assertIn("空", msg, name)
+            peaks.append(peak)
+        self.assertFalse(self.out.exists())  # 没有启动客户端
+        self.assertLess(peaks[1], 8 * 1024 * 1024, peaks)
+        self.assertLess(peaks[1], peaks[0] + 2 * 1024 * 1024, peaks)  # 不随空白总量线性增长
+
+    def test_large_leading_whitespace_then_sql_is_imported_once(self):
+        self._gzip_spaces("small.sql.gz", 4, tail=SQL)
+        self._gzip_spaces("large.sql.gz", 32, tail=SQL)
+        peaks = []
+        for name in ("small.sql.gz", "large.sql.gz"):
+            self.out.unlink(missing_ok=True)
+            (ok, msg), peak = self._peak_import(name)
+            self.assertTrue(ok, (name, msg))
+            got = self.received()
+            self.assertEqual(got.strip(), SQL.strip(), name)  # SQL 完整, 只导入一次
+            self.assertEqual(got.count(b"CREATE TABLE"), 1, name)
+            peaks.append(peak)
+        self.assertLess(peaks[1], 8 * 1024 * 1024, peaks)
+        self.assertLess(peaks[1], peaks[0] + 2 * 1024 * 1024, peaks)
 
     def test_corrupt_compressed_data_is_reported(self):
         buf = io.BytesIO()
