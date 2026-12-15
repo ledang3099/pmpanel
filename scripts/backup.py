@@ -161,10 +161,10 @@ class backupTools:
         startTime = time.time()
         if not name:
             endDate = time.strftime('%Y/%m/%d %X', time.localtime())
-            log = "数据库[" + name + "]不存在!"
+            log = "数据库[" + backup_name + "]不存在!"
             print("★[" + endDate + "] " + log)
             print("----------------------------------------------------------------------------")
-            return
+            return False
 
         backup_path = mw.getBackupDir() + '/database/mysql'
         if not os.path.exists(backup_path):

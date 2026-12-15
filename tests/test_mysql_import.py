@@ -116,6 +116,44 @@ class ImportTests(Base):
         self.assertFalse(ok)
         self.assertIn("不完整", msg)
 
+    def test_empty_inputs_are_rejected_without_running_client(self):
+        (self.files / "empty.sql").write_bytes(b"")
+        (self.files / "blank.sql").write_bytes(b"\n  \n")
+        (self.files / "zero.sql.gz").write_bytes(b"")
+        with gzip.open(self.files / "nothing.sql.gz", "wb") as f:
+            f.write(b"")
+        with zipfile.ZipFile(self.files / "empty.zip", "w") as z:
+            z.writestr("a.sql", "")
+        for name in ("empty.sql", "blank.sql", "zero.sql.gz", "nothing.sql.gz", "empty.zip"):
+            ok, msg = mi.run_import(str(self.files), name, "shop", self.mysql)
+            self.assertFalse(ok, name)
+            self.assertIn("空", msg, name)
+        self.assertFalse(self.out.exists())
+
+    def test_corrupt_compressed_data_is_reported(self):
+        buf = io.BytesIO()
+        with gzip.GzipFile(fileobj=buf, mode="wb") as f:
+            f.write(SQL)
+        data = bytearray(buf.getvalue())
+        for i in range(200, 400):  # 破坏压缩数据中间部分 -> zlib.error
+            data[i] ^= 0xFF
+        (self.files / "bad.sql.gz").write_bytes(bytes(data))
+        ok, msg = mi.run_import(str(self.files), "bad.sql.gz", "shop", self.mysql)
+        self.assertFalse(ok)
+        self.assertIn("读取导入文件失败", msg)
+
+    def test_zip_with_duplicate_members_is_rejected(self):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with zipfile.ZipFile(self.files / "dup.zip", "w") as z:
+                z.writestr("a.sql", "SELECT 1;")
+                z.writestr("a.sql", "SELECT 2;")
+        ok, msg = mi.run_import(str(self.files), "dup.zip", "shop", self.mysql)
+        self.assertFalse(ok)
+        self.assertIn("重名", msg)
+        self.assertFalse(self.out.exists())
+
     def test_zip_without_sql(self):
         with zipfile.ZipFile(self.files / "x.zip", "w") as z:
             z.writestr("notes.txt", "x")
@@ -178,3 +216,35 @@ class DumpTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackupScriptTests(Base):
+    def run_script(self, body):
+        panel = self.dir / "panel"
+        panel.mkdir(exist_ok=True)
+        script = panel / "backup.py"
+        script.write_text(body)
+        return mi.run_backup_script(str(panel), str(script), "shop")
+
+    def test_success(self):
+        ok, msg = self.run_script('import sys\nprint("★[2026] 数据库[shop]备份成功,用时[1]秒")\n')
+        self.assertTrue(ok)
+        self.assertIn("备份成功", msg)
+
+    def test_nonzero_exit_is_failure(self):
+        ok, msg = self.run_script('import sys\nprint("★[2026] 数据库[shop]备份失败! Error 2020")\nsys.exit(1)\n')
+        self.assertFalse(ok)
+        self.assertIn("Error 2020", msg)
+
+    def test_crash_and_silent_exit_are_failures(self):
+        ok, msg = self.run_script('raise RuntimeError("boom")\n')
+        self.assertFalse(ok)
+        self.assertIn("boom", msg)
+        ok, _ = self.run_script('pass\n')
+        self.assertFalse(ok)
+        ok, _ = self.run_script('print("★[2026] 数据库[shop]不存在!")\n')
+        self.assertFalse(ok)
+
+    def test_bad_name(self):
+        ok, _ = mi.run_backup_script(str(self.dir), "/bin/true", "a;b")
+        self.assertFalse(ok)

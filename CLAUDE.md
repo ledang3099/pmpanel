@@ -53,7 +53,8 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
   备份先写临时文件, mysqldump 正常结束才改名, 客户端 max_allowed_packet 1G(5.7 的 mysqldump 默认 24M 会在大行处中断)。
   MySQL 8.0 的 information_schema 大小有 24 小时缓存, 导入后要 ANALYZE TABLE 才显示准确大小。
 - MySQL 插件入口 `plugins/mysql/install.sh`: 卸载不删除 `/www/server/mysql`(保护数据); 安装时目录已存在且不是同版本完整安装就报错退出,
-  没有 mysqld 也没有数据的残缺目录会自动清理。
+  从不自动删除(datadir 可能不在默认 data 下)。版本脚本只清理自己本次创建失败的目录。
+- 恢复单个库前不要 RESET MASTER(会清空整个实例的 binlog/GTID); 手动备份 `setDbBackup` 按备份脚本退出码返回结果。
 - 应用市场「更新」: 安装/更新任务成功后由 `web/utils/plugin_revision.py` 在 `data/plugin_revision/` 记录插件部署文件的指纹
   (install.sh、对应 versions/<版本>/、模板等 + info.json 中该版本的上游发行版; 不含面板实时读取的 .py、index.html、js/)。
   指纹变化即显示"有更新"; `/plugins/update` 不卸载, 插件支持 upgrade 的走 `install.sh upgrade`, 否则原地重新执行 `install.sh install`。

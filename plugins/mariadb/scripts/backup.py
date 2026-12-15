@@ -65,11 +65,11 @@ class backupTools:
         startTime = time.time()
         if not name:
             endDate = time.strftime('%Y/%m/%d %X', time.localtime())
-            log = "数据库[" + name + "]不存在!"
+            log = "数据库[" + backup_name + "]不存在!"
             print("★[" + endDate + "] " + log)
             print(
                 "----------------------------------------------------------------------------")
-            return
+            return False
 
         backup_path = mw.getFatherDir() + '/backup/database/mariadb'
         if not os.path.exists(backup_path):
@@ -122,8 +122,11 @@ class backupTools:
         db_name = 'mysql'
         databases = mw.M('databases').dbPos(
             db_path, db_name).field('name').select()
+        ok = True
         for database in databases:
-            self.backupDatabase(database['name'], save)
+            if self.backupDatabase(database['name'], save) is False:
+                ok = False
+        return ok
 
 
 if __name__ == "__main__":
@@ -131,6 +134,9 @@ if __name__ == "__main__":
     type = sys.argv[1]
     if type == 'database':
         if sys.argv[2].startswith('ALL@'):
-            backup.backupDatabaseAll(sys.argv[3])
+            result = backup.backupDatabaseAll(sys.argv[3])
         else:
-            backup.backupDatabase(sys.argv[2], sys.argv[3])
+            result = backup.backupDatabase(sys.argv[2], sys.argv[3])
+        # 备份失败时以非 0 退出, 计划任务日志和手动备份都能看到失败
+        if result is False:
+            sys.exit(1)

@@ -983,12 +983,10 @@ def setDbBackup():
         return data[1]
     if not re.match(r'^[A-Za-z0-9_.\-]{1,64}$', str(args['name'])):
         return mw.returnJson(False, '数据库名不正确!')
-
-    head = "cd "+mw.getPanelDir()
-    cmd = head +' && . bin/activate &&  python3 plugins/mysql-community/scripts/backup.py database ' + args['name'] + ' 3'
-    # print(cmd)
-    os.system(cmd)
-    return mw.returnJson(True, 'ok')
+    # 按备份脚本的退出码返回结果(以前 os.system 后一律返回成功)
+    from utils import mysql_import
+    ok, msg = mysql_import.run_backup_script(mw.getPanelDir(), mw.getPanelDir() + '/plugins/mysql-community/scripts/backup.py', args['name'])
+    return mw.returnJson(ok, msg)
 
 
 def rootPwd():
@@ -1010,10 +1008,8 @@ def _importSqlFile(kind, progress=False):
     if not mysql_import.valid_file_name(file):
         return False, '文件名不正确!'
 
-    if kind == 'backup' and recognizeDbMode() == 'gtid':
-        reset_err = executeResetMaster(pMysqlDb())
-        if reset_err:
-            return False, '重置master失败: ' + reset_err
+    # 不再在恢复前 RESET MASTER: 那会清空整个实例的 binlog 和 GTID(影响主从和其它库),
+    # 而且以前在检查文件之前就执行。面板备份带 --set-gtid-purged=OFF, 恢复不需要重置
 
     directory = getBackupDir() if kind == 'backup' else getImportDir()
     return mysql_import.run_import(directory, file, name, getServerDir() + '/bin/mysql',

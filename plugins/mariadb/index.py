@@ -842,11 +842,10 @@ def setDbBackup():
         return data[1]
     if not re.match(r'^[A-Za-z0-9_.\-]{1,64}$', str(args['name'])):
         return mw.returnJson(False, '数据库名不正确!')
-
-    head = "cd "+mw.getPanelDir()
-    cmd = head +' && . bin/activate &&  python3 plugins/mariadb/scripts/backup.py database ' + args['name'] + ' 3'
-    os.system(cmd)
-    return mw.returnJson(True, 'ok')
+    # 按备份脚本的退出码返回结果(以前 os.system 后一律返回成功)
+    from utils import mysql_import
+    ok, msg = mysql_import.run_backup_script(mw.getPanelDir(), mw.getPanelDir() + '/plugins/mariadb/scripts/backup.py', args['name'])
+    return mw.returnJson(ok, msg)
 
 
 def rootPwd():

@@ -20,6 +20,7 @@
 # ---------------------------------------------------------------------------------
 
 import gzip
+import itertools
 import os
 import re
 import subprocess
@@ -28,6 +29,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
+import zlib
 
 CHUNK = 1024 * 1024
 SUFFIXES = ('.sql', '.sql.gz', '.gz', '.zip', '.tar.gz', '.tgz')
@@ -69,11 +71,17 @@ def _sql_streams(path, raw):
     lower = path.lower()
     if lower.endswith('.zip'):
         with zipfile.ZipFile(raw) as zf:
-            names = sorted(n for n in zf.namelist() if n.lower().endswith('.sql') and not n.endswith('/'))
-            if not names:
+            infos = [i for i in zf.infolist() if i.filename.lower().endswith('.sql') and not i.is_dir()]
+            if not infos:
                 raise ImportError_('压缩包里没有 .sql 文件')
-            for n in names:
-                with zf.open(n) as fp:
+            seen = set()
+            for i in infos:
+                if i.filename in seen:
+                    # 同名成员按名字读取会两次读到同一个, 无法判断用户想导入哪个
+                    raise ImportError_('压缩包里有重名文件: %s' % i.filename)
+                seen.add(i.filename)
+            for i in sorted(infos, key=lambda x: x.filename):
+                with zf.open(i) as fp:
                     yield fp
         return
     if lower.endswith('.tar.gz') or lower.endswith('.tgz'):
@@ -91,6 +99,22 @@ def _sql_streams(path, raw):
             yield fp
         return
     yield raw
+
+
+# 读取/解压时可能出现的错误(zlib.error: 压缩数据损坏; RuntimeError: 加密的 zip; NotImplementedError: 不支持的压缩方式)
+READ_ERRORS = (ImportError_, OSError, EOFError, zlib.error, zipfile.BadZipFile, tarfile.TarError,
+               gzip.BadGzipFile, RuntimeError, NotImplementedError, ValueError)
+
+
+def _chunks(path, raw):
+    """依次产出要写给 mysql 的数据块; 多个文件之间补一个换行。"""
+    for stream in _sql_streams(path, raw):
+        while True:
+            chunk = stream.read(CHUNK)
+            if not chunk:
+                break
+            yield chunk
+        yield b'\n'
 
 
 def mysql_command(mysql_bin, dbname, defaults_file=None, socket=None, user='root'):
@@ -119,43 +143,47 @@ def import_sql_file(path, dbname, mysql_bin, password='', defaults_file=None, so
     env['MYSQL_PWD'] = password or ''
     cmd = mysql_command(mysql_bin, dbname, defaults_file=defaults_file, socket=socket)
 
+    raw = open(path, 'rb')
+    chunks = _chunks(path, raw)
+    # 先读到第一段有内容的数据再启动 mysql: 空文件/解压后为空的压缩包直接报错, 不能提示"导入成功"
+    head = []
+    try:
+        for chunk in chunks:
+            head.append(chunk)
+            if chunk.strip():
+                break
+        else:
+            raw.close()
+            return False, '导入文件是空的(或解压后没有内容), 没有导入任何数据'
+    except READ_ERRORS as e:
+        raw.close()
+        return False, '读取导入文件失败(文件损坏或不完整, 没有导入任何数据): %s' % (str(e) or e.__class__.__name__)
+
     err_file = tempfile.TemporaryFile()
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=err_file, env=env)
     except OSError as e:
         err_file.close()
+        raw.close()
         return False, '无法启动 mysql 客户端: %s' % e
 
-    raw = open(path, 'rb')
     fed = 0
     read_error = ''
     broken = False
     last = 0
     try:
-        for stream in _sql_streams(path, raw):
-            while True:
-                chunk = stream.read(CHUNK)
-                if not chunk:
-                    break
-                try:
-                    proc.stdin.write(chunk)
-                except BrokenPipeError:
-                    broken = True
-                    break
-                fed += len(chunk)
-                if progress and time.time() - last >= 1:
-                    last = time.time()
-                    progress(min(raw.tell(), total), total)
-            if broken:
-                break
-            # 两个文件之间补一个换行, 防止前一个文件最后一行没有换行
+        for chunk in itertools.chain(head, chunks):
             try:
-                proc.stdin.write(b'\n')
+                proc.stdin.write(chunk)
             except BrokenPipeError:
                 broken = True
                 break
-    except (ImportError_, OSError, EOFError, zipfile.BadZipFile, tarfile.TarError, gzip.BadGzipFile) as e:
+            fed += len(chunk)
+            if progress and time.time() - last >= 1:
+                last = time.time()
+                progress(min(raw.tell(), total), total)
+    except READ_ERRORS as e:
         read_error = str(e) or e.__class__.__name__
     finally:
         raw.close()
@@ -305,3 +333,35 @@ def dump_database(dump_bin, dbname, filename, password='', defaults_file=None, t
         err_file.close()
         if tmp and os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def run_backup_script(panel_dir, script, dbname, keep='3'):
+    """手动备份: 运行插件的备份脚本, 按退出码返回 (ok, msg)。
+
+    以前 setDbBackup 用 os.system 执行后一律返回成功, 备份失败界面也显示"备份完成"。
+    脚本的日志行(★ 开头)作为提示信息返回。
+    """
+    if not valid_db_name(dbname):
+        return False, '数据库名不正确!'
+    python_bin = os.path.join(panel_dir, 'bin', 'python3')
+    if not os.path.exists(python_bin):
+        python_bin = sys.executable or 'python3'
+    try:
+        r = subprocess.run([python_bin, script, 'database', dbname, str(keep)], cwd=panel_dir,
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=6 * 3600)
+    except subprocess.TimeoutExpired:
+        return False, '备份超时'
+    except OSError as e:
+        return False, '无法运行备份脚本: %s' % e
+    out = r.stdout.decode('utf-8', 'replace')
+    err = r.stderr.decode('utf-8', 'replace').strip()
+    lines = [l.strip().lstrip('★').strip() for l in out.splitlines() if l.strip().startswith('★')]
+    msg = '\n'.join(lines)
+    if r.returncode != 0:
+        detail = msg or err[-2000:] or ('退出码 %s' % r.returncode)
+        if '备份失败' not in detail:
+            detail = '备份失败: ' + detail
+        return False, detail
+    if not lines or '备份失败' in msg or '不存在' in msg:
+        return False, msg or (err[-2000:] if err else '备份失败: 备份脚本没有输出结果')
+    return True, msg

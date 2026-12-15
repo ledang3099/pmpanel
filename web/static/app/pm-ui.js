@@ -19,7 +19,9 @@ function pmPost(url, data, callback, opts) {
         },
         error: function (xhr) {
             if (loading !== null) layer.close(loading);
-            layer.msg('请求失败: ' + (xhr.status || '网络错误'), { icon: 2 });
+            var msg = '请求失败: ' + (xhr.status || '网络错误');
+            if (opts.onError) { opts.onError(msg); return; }
+            layer.msg(msg, { icon: 2 });
         }
     });
 }

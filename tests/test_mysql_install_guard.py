@@ -75,11 +75,27 @@ class MysqlInstallGuardTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertTrue((self.mysql / "data/shop").is_dir())
 
-    def test_broken_install_without_data_is_cleaned_and_rebuilt(self):
+    def test_broken_install_is_never_deleted(self):
+        # 没有 mysqld、默认 data 为空也不能删: 数据可能在 my.cnf 指定的其它目录
         self.make_mysql("5.7", mysqld=False, data=False)
+        (self.mysql / "etc").mkdir()
+        (self.mysql / "etc/my.cnf").write_text("[mysqld]\ndatadir = %s/dbfiles\n" % self.mysql)
+        (self.mysql / "dbfiles/shop").mkdir(parents=True)
+        (self.mysql / "dbfiles/shop/orders.ibd").write_text("rows")
         r = self.run_install()
-        self.assertIn("清理上次未完成的安装", r.stdout)
-        self.assertEqual(self.called(), ["install"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("不会覆盖或删除", r.stderr)
+        self.assertEqual((self.mysql / "dbfiles/shop/orders.ibd").read_text(), "rows")
+        self.assertEqual(self.called(), [])
+
+    def test_unreadable_leftover_is_kept(self):
+        self.make_mysql("5.7", mysqld=False, data=False)
+        (self.mysql / "data").mkdir()
+        (self.mysql / "data").chmod(0)
+        self.addCleanup((self.mysql / "data").chmod, 0o755)
+        r = self.run_install()
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue((self.mysql / "data").is_dir())
 
     def test_fresh_install_runs_version_script(self):
         r = self.run_install()
