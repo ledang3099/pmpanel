@@ -948,8 +948,10 @@ function downloadBackup(file){
 
 function importBackup(file,name){
     myPost('import_db_backup',{file:file,name:name}, function(data){
-        layer.msg('执行成功!');
-    });
+        var rdata = {};
+        try { rdata = $.parseJSON(data.data); } catch (e) { rdata = { status: false, msg: data.data || '导入失败' }; }
+        layer.msg(pmEsc(rdata.msg), { icon: rdata.status ? 1 : 2, time: rdata.status ? 3000 : 0, shade: 0.3, shadeClose: true });
+    }, '正在导入, 大文件可能需要较长时间...');
 }
 
 function importBackupProgress(file,name){
@@ -1002,6 +1004,13 @@ function importDbProgress(file,name){
     });
 }
 
+function importDbExternal(file,name){
+    myPost('import_db_external',{file:file,name:name}, function(data){
+        var rdata = {};
+        try { rdata = $.parseJSON(data.data); } catch (e) { rdata = { status: false, msg: data.data || '导入失败' }; }
+        layer.msg(pmEsc(rdata.msg), { icon: rdata.status ? 1 : 2, time: rdata.status ? 3000 : 0, shade: 0.3, shadeClose: true });
+    }, '正在导入, 大文件可能需要较长时间...');
+}
 
 function importDbExternalProgress(file,name){
     myPost('import_db_external_progress',{file:file,name:name}, function(data){
@@ -1179,10 +1188,17 @@ function setBackup(db_name){
         success:function(index){
             $('#btn_backup').click(function(){
                 myPost('set_db_backup',{name:db_name}, function(data){
-                    showMsg('执行成功!', function(){
+                    var rdata = {};
+                    try { rdata = $.parseJSON(data.data); } catch (e) { rdata = { status: false, msg: data.data || '备份失败' }; }
+                    if (!rdata.status) {
+                        layer.msg(pmEsc(rdata.msg || '备份失败'), { icon: 2, time: 0, shade: 0.3, shadeClose: true });
+                        setBackupReq(db_name);
+                        return;
+                    }
+                    showMsg('备份完成', function(){
                         setBackupReq(db_name);
                     }, {icon:1}, 2000);
-                });
+                }, '正在备份, 数据量大时需要较长时间...');
             });
 
             $('#btn_local_import').click(function(){

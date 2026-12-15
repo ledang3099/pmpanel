@@ -81,10 +81,10 @@ class backupTools:
         startTime = time.time()
         if not find_name:
             endDate = time.strftime('%Y/%m/%d %X', time.localtime())
-            log = "数据库[" + name + "]不存在!"
+            log = "数据库[" + backup_name + "]不存在!"
             print("★[" + endDate + "] " + log)
             print("----------------------------------------------------------------------------")
-            return
+            return False
 
         backup_path = mw.getBackupDir() + '/database/mysql-community'
         if not os.path.exists(backup_path):
@@ -96,28 +96,16 @@ class backupTools:
         mysql_root = mw.M('config').dbPos(db_path, db_name).where("id=?", (1,)).getField('mysql_root')
 
         my_conf_path = db_path + '/etc/my.cnf'
-        command = [
-            db_path + '/bin/mysqldump', '--defaults-file=' + my_conf_path,
-            '--user=root', '--set-gtid-purged=off', '--single-transaction',
-            '-q', '--default-character-set=utf8mb4', name,
-        ]
-        if table_name:
-            command.append(table_name)
-
-        with tempfile.NamedTemporaryFile(dir=backup_path, delete=False) as temporary:
-            temporary_path = temporary.name
-            try:
-                with gzip.GzipFile(fileobj=temporary, mode='wb') as archive:
-                    with subprocess.Popen(command, env=dict(os.environ, MYSQL_PWD=mysql_root),
-                                          stdout=subprocess.PIPE) as dump:
-                        shutil.copyfileobj(dump.stdout, archive)
-                        if dump.wait():
-                            raise SystemExit("数据库[{}]备份失败".format(backup_name))
-                temporary.flush()
-                os.replace(temporary_path, filename)
-            finally:
-                if os.path.exists(temporary_path):
-                    os.unlink(temporary_path)
+        from utils.mysql_import import dump_database
+        ok, msg = dump_database(db_path + '/bin/mysqldump', name, filename, password=mysql_root or '',
+                                defaults_file=my_conf_path, table=table_name, extra=['--set-gtid-purged=OFF'])
+        if not ok:
+            endDate = time.strftime('%Y/%m/%d %X', time.localtime())
+            log = "数据库[" + backup_name + "]备份失败! " + msg
+            mw.writeLog('计划任务', log)
+            print("★[" + endDate + "] " + log)
+            print("----------------------------------------------------------------------------")
+            return False
 
         endDate = time.strftime('%Y/%m/%d %X', time.localtime())
         outTime = time.time() - startTime
@@ -144,8 +132,11 @@ class backupTools:
         db_path = mw.getServerDir() + '/mysql-community'
         db_name = 'mysql'
         databases = mw.M('databases').dbPos(db_path, db_name).field('name').select()
+        ok = True
         for database in databases:
-            self.backupDatabase(database['name'], save)
+            if self.backupDatabase(database['name'], save) is False:
+                ok = False
+        return ok
 
 
 if __name__ == "__main__":
@@ -153,6 +144,9 @@ if __name__ == "__main__":
     type = sys.argv[1]
     if type == 'database':
         if sys.argv[2].startswith('ALL@'):
-            backup.backupDatabaseAll(sys.argv[3])
+            result = backup.backupDatabaseAll(sys.argv[3])
         else:
-            backup.backupDatabase(sys.argv[2], sys.argv[3])
+            result = backup.backupDatabase(sys.argv[2], sys.argv[3])
+        # 备份失败时以非 0 退出, 计划任务日志和手动备份都能看到失败
+        if result is False:
+            sys.exit(1)

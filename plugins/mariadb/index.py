@@ -842,85 +842,11 @@ def setDbBackup():
         return data[1]
     if not re.match(r'^[A-Za-z0-9_.\-]{1,64}$', str(args['name'])):
         return mw.returnJson(False, '数据库名不正确!')
+    # 按备份脚本的退出码返回结果(以前 os.system 后一律返回成功)
+    from utils import mysql_import
+    ok, msg = mysql_import.run_backup_script(mw.getPanelDir(), mw.getPanelDir() + '/plugins/mariadb/scripts/backup.py', args['name'])
+    return mw.returnJson(ok, msg)
 
-    head = "cd "+mw.getPanelDir()
-    cmd = head +' && . bin/activate &&  python3 plugins/mariadb/scripts/backup.py database ' + args['name'] + ' 3'
-    os.system(cmd)
-    return mw.returnJson(True, 'ok')
-
-
-def importDbBackup():
-    args = getArgs()
-    data = checkArgs(args, ['file', 'name'])
-    if not data[0]:
-        return data[1]
-    if not re.match(r'^[A-Za-z0-9_.\-]{1,64}$', str(args['name'])):
-        return mw.returnJson(False, '数据库名不正确!')
-    if not re.match(r'^[A-Za-z0-9_.\-]{1,255}$', str(args['file'])) or '..' in str(args['file']):
-        return mw.returnJson(False, '文件名不正确!')
-
-    file = args['file']
-    name = args['name']
-
-    file_path = getBackupDir() + '/' + file
-    file_path_sql = getBackupDir() + '/' + file.replace('.gz', '')
-
-    if not os.path.exists(file_path_sql):
-        cmd = 'cd ' + getBackupDir() + ' && gzip -d ' + file
-        mw.execShell(cmd)
-
-    pwd = pSqliteDb('config').where('id=?', (1,)).getField('mysql_root')
-    sock = getSocketFile()
-    mysql_cmd = getServerDir() + '/bin/mariadb -S ' + sock + ' -uroot -p' + pwd + \
-        ' ' + name + ' < ' + file_path_sql
-
-    # print(mysql_cmd)
-    os.system(mysql_cmd)
-    return mw.returnJson(True, 'ok')
-
-def importDbBackupProgress():
-    args = getArgs()
-    data = checkArgs(args, ['file', 'name'])
-    if not data[0]:
-        return data[1]
-
-    file = args['file']
-    name = args['name']
-
-    cmd = 'cd '+mw.getServerDir()+'/pmpanel && . bin/activate && '
-    cmd += 'python3 plugins/mariadb/index.py import_db_backup_progress_bar {"file":"'+file+'","name":"'+name+'"}'
-    return mw.returnJson(True, 'ok',cmd)
-
-def importDbBackupProgressBar():
-    args = getArgs()
-    data = checkArgs(args, ['file', 'name'])
-    if not data[0]:
-        return data[1]
-
-    file = args['file']
-    name = args['name']
-
-    file_path = getBackupDir() + '/' + file
-    file_path_sql = getBackupDir() + '/' + file.replace('.gz', '')
-
-    if not os.path.exists(file_path_sql):
-        cmd = 'cd ' + getBackupDir() + ' && gzip -dk ' + file
-        mw.execShell(cmd)
-
-    local_mode = recognizeDbMode()
-    if local_mode == 'gtid':
-        pdb = pMysqlDb()
-        pdb.execute('reset master')
-
-    pwd = pSqliteDb('config').where('id=?', (1,)).getField('mysql_root')
-    sock = getSocketFile()
-
-    mysql_cmd = getServerDir() + '/bin/mariadb -S ' + sock + ' -uroot -p"' + pwd + \
-        '" ' + name
-    mysql_cmd_progress_bar = "pv -t -p " + file_path_sql + '|'+ mysql_cmd
-    print(mysql_cmd_progress_bar)
-    rdata = os.system(mysql_cmd_progress_bar)
-    return ''
 
 def rootPwd():
     return pSqliteDb('config').where(
@@ -929,151 +855,83 @@ def rootPwd():
 
 # python3 plugins/mariadb/index.py import_db_external {"file":"xx.sql","name":"demo1"}
 # python3 plugins/mariadb/index.py import_db_external {"file":"db_demo1_20231221_203614 2.sql","name":"demo1"}
-def importDbExternal():
+def _importSqlFile(kind, progress=False):
+    # 导入备份(kind=backup, 备份目录)或外部 SQL 文件(kind=external, 导入目录), 见 utils/mysql_import.py:
+    # 边解压边导入, 不带 -f, 任何错误都会返回; 导入后刷新表统计, 面板显示的大小才准确
+    from utils import mysql_import
+    args = getArgs()
+    data = checkArgs(args, ['file', 'name'])
+    if not data[0]:
+        return None, data[1]
+    file = str(args['file'])
+    name = str(args['name'])
+    if not mysql_import.valid_db_name(name):
+        return False, '数据库名不正确!'
+    if not mysql_import.valid_file_name(file):
+        return False, '文件名不正确!'
+
+    directory = getBackupDir() if kind == 'backup' else getImportDir()
+    return mysql_import.run_import(directory, file, name, getServerDir() + '/bin/mariadb',
+                                   password=rootPwd() or '', defaults_file=getConf(), progress=progress)
+
+
+def _importResult(kind):
+    ok, msg = _importSqlFile(kind)
+    if ok is None:
+        return msg
+    return mw.returnJson(ok, msg)
+
+
+def _importProgressCmd(func):
+    # 在终端里执行、显示进度的导入命令
+    import shlex
+    from utils import mysql_import
     args = getArgs()
     data = checkArgs(args, ['file', 'name'])
     if not data[0]:
         return data[1]
-    if not re.match(r'^[A-Za-z0-9_.\-]{1,64}$', str(args['name'])):
-        return mw.returnJson(False, '数据库名不正确!')
-    if not re.match(r'^[A-Za-z0-9_.\-]{1,255}$', str(args['file'])) or '..' in str(args['file']):
-        return mw.returnJson(False, '文件名不正确, 只能包含字母、数字、下划线、点和连字符!')
+    file = str(args['file'])
+    name = str(args['name'])
+    if not mysql_import.valid_db_name(name) or not mysql_import.valid_file_name(file):
+        return mw.returnJson(False, '数据库名或文件名不正确!')
+    cmd = 'cd ' + shlex.quote(mw.getPanelDir()) + ' && . bin/activate && '
+    cmd += 'python3 plugins/mariadb/index.py ' + func + ' ' + shlex.quote('file:' + file) + ' ' + shlex.quote('name:' + name)
+    return mw.returnJson(True, 'ok', cmd)
 
-    file = args['file']
-    name = args['name']
 
-    import_dir = mw.getBackupDir() + '/import/'
+def _importProgressRun(kind):
+    ok, msg = _importSqlFile(kind, progress=True)
+    if ok is None:
+        print(msg)
+        return ''
+    print(msg)
+    if not ok:
+        sys.exit(1)
+    return ''
 
-    file_path = import_dir + file
-    if not os.path.exists(file_path):
-        return mw.returnJson(False, '文件突然消失?')
 
-    exts = ['sql', 'gz', 'zip']
-    tmp = file.split('.')
-    ext = tmp[len(tmp) - 1]
-    if ext not in exts:
-        return mw.returnJson(False, '导入数据库格式不对!')
+def importDbExternal():
+    return _importResult('external')
 
-    tmp = file.split('/')
-    tmpFile = tmp[len(tmp) - 1]
-    tmpFile = tmpFile.replace('.sql.' + ext, '.sql')
-    tmpFile = tmpFile.replace('.' + ext, '.sql')
-    tmpFile = tmpFile.replace('tar.', '')
-
-    # print(tmpFile)
-    import_sql = ""
-    if file.find("sql.gz") > -1:
-        cmd = 'cd ' + import_dir + ' && gzip -dc ' + \
-            file + " > " + import_dir + tmpFile
-        info = mw.execShell(cmd)
-        if info[1] == "":
-            import_sql = import_dir + tmpFile
-
-    if file.find(".zip") > -1:
-        cmd = 'cd ' + import_dir + ' && unzip -o ' + file
-        mw.execShell(cmd)
-        import_sql = import_dir + tmpFile
-
-    if file.find("tar.gz") > -1:
-        cmd = 'cd ' + import_dir + ' && tar -zxvf ' + file
-        mw.execShell(cmd)
-        import_sql = import_dir + tmpFile
-
-    if file.find(".sql") > -1 and file.find(".sql.gz") == -1:
-        import_sql = import_dir + file
-
-    if import_sql == "":
-        return mw.returnJson(False, '未找SQL文件')
-
-    pwd = pSqliteDb('config').where('id=?', (1,)).getField('mysql_root')
-    sock = getSocketFile()
-
-    os.environ["MYSQL_PWD"] = pwd
-    mysql_cmd = getServerDir() + '/bin/mariadb -S ' + sock + ' -uroot -p"' + \
-        pwd + '" ' + name + ' < "' + import_sql+'"'
-
-    # print(mysql_cmd)
-    os.system(mysql_cmd)
-
-    if ext != 'sql':
-        os.remove(import_sql)
-
-    return mw.returnJson(True, 'ok')
 
 def importDbExternalProgress():
-    args = getArgs()
-    data = checkArgs(args, ['file', 'name'])
-    if not data[0]:
-        return data[1]
+    return _importProgressCmd('import_db_external_progress_bar')
 
-    file = args['file']
-    name = args['name']
-
-    cmd = 'cd '+mw.getServerDir()+'/pmpanel && . bin/activate && '
-    cmd += 'python3 plugins/mariadb/index.py import_db_external_progress_bar {"file":"'+file+'","name":"'+name+'"}'
-    return mw.returnJson(True, 'ok',cmd)
 
 def importDbExternalProgressBar():
-    args = getArgs()
-    data = checkArgs(args, ['file', 'name'])
-    if not data[0]:
-        return data[1]
+    return _importProgressRun('external')
 
-    file = args['file']
-    name = args['name']
 
-    import_dir = getImportDir() + '/'
+def importDbBackup():
+    return _importResult('backup')
 
-    file_path = import_dir + file
-    if not os.path.exists(file_path):
-        return mw.returnJson(False, '文件突然消失?')
 
-    exts = ['sql', 'gz', 'zip']
-    ext = mw.getFileSuffix(file)
-    if ext not in exts:
-        return mw.returnJson(False, '导入数据库格式不对!')
+def importDbBackupProgress():
+    return _importProgressCmd('import_db_backup_progress_bar')
 
-    tmp = file.split('/')
-    tmpFile = tmp[len(tmp) - 1]
-    tmpFile = tmpFile.replace('.sql.' + ext, '.sql')
-    tmpFile = tmpFile.replace('.' + ext, '.sql')
-    tmpFile = tmpFile.replace('tar.', '')
 
-    # print(tmpFile)
-    import_sql = ""
-    if file.find("sql.gz") > -1:
-        cmd = 'cd ' + import_dir + ' && gzip -dc ' + \
-            file + " > " + import_dir + tmpFile
-        info = mw.execShell(cmd)
-        if info[1] == "":
-            import_sql = import_dir + tmpFile
-
-    if file.find(".zip") > -1:
-        cmd = 'cd ' + import_dir + ' && unzip -o ' + file
-        mw.execShell(cmd)
-        import_sql = import_dir + tmpFile
-
-    if file.find("tar.gz") > -1:
-        cmd = 'cd ' + import_dir + ' && tar -zxvf ' + file
-        mw.execShell(cmd)
-        import_sql = import_dir + tmpFile
-
-    if file.find(".sql") > -1 and file.find(".sql.gz") == -1:
-        import_sql = import_dir + file
-
-    if import_sql == "":
-        return mw.returnJson(False, '未找SQL文件')
-
-    pwd = pSqliteDb('config').where('id=?', (1,)).getField('mysql_root')
-    sock = getSocketFile()
-
-    my_cnf = getConf()
-    mysql_cmd = getServerDir() + '/bin/mariadb --defaults-file=' + my_cnf + \
-        ' -uroot -p"' + pwd + '" -f ' + name
-    mysql_cmd_progress_bar = "pv -t -p " + import_sql + '|'+ mysql_cmd
-    print(mysql_cmd_progress_bar)
-    rdata = os.system(mysql_cmd_progress_bar)
-    return ""
+def importDbBackupProgressBar():
+    return _importProgressRun('backup')
 
 
 def deleteDbBackup():

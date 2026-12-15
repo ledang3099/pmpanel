@@ -34,8 +34,9 @@ if not os.path.exists(g_log_file):
     os.system("touch " + g_log_file)
 
 def execShell(cmdstring, cwd=None, timeout=None, shell=True):
-    cmd = cmdstring + ' > ' + g_log_file + ' 2>&1'
-    return mw.execShell(cmd)
+    # 整串命令的输出都写入进度日志, 失败时追加退出码(见 utils/task_runner.py)
+    from utils.task_runner import run_logged
+    return run_logged(cmdstring, g_log_file, timeout=timeout)
 
 def writeLogs(data):
     # 写输出日志

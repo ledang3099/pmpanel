@@ -65,11 +65,11 @@ class backupTools:
         startTime = time.time()
         if not name:
             endDate = time.strftime('%Y/%m/%d %X', time.localtime())
-            log = "数据库[" + name + "]不存在!"
+            log = "数据库[" + backup_name + "]不存在!"
             print("★[" + endDate + "] " + log)
             print(
                 "----------------------------------------------------------------------------")
-            return
+            return False
 
         backup_path = mw.getFatherDir() + '/backup/database/mariadb'
         if not os.path.exists(backup_path):
@@ -82,39 +82,20 @@ class backupTools:
             "id=?", (1,)).getField('mysql_root')
 
         my_conf_path = db_path + '/etc/my.cnf'
-        content = mw.readFile(my_conf_path)
-        rep = r"\[mysqldump\]\nuser=root"
-        sea = "[mysqldump]\n"
-        subStr = sea + "user=root\npassword=" + mysql_root + "\n"
-        content = content.replace(sea, subStr)
-        if len(content) > 100:
-            mw.writeFile(my_conf_path, content)
-
-        # mw.execShell(db_path + "/bin/mysqldump --defaults-file=" + my_conf_path + " --opt --default-character-set=utf8 " +
-        #              name + " | gzip > " + filename)
-
-        # mw.execShell(db_path + "/bin/mysqldump --defaults-file=" + my_conf_path + " --skip-lock-tables --default-character-set=utf8 " +
-        #              name + " | gzip > " + filename)
-
-        cmd = db_path + "/bin/mariadb-dump --defaults-file=" + my_conf_path + "  --single-transaction --quick --default-character-set=utf8 " + \
-            name + " | gzip > " + filename
-        if table_name != '':
-            cmd = db_path + "/bin/mariadb-dump --defaults-file=" + my_conf_path + "  --single-transaction --quick --default-character-set=utf8 " + \
-            name + " " + table_name + " | gzip > " + filename
-        mw.execShell(cmd)
-
-        mycnf = mw.readFile(db_path + '/etc/my.cnf')
-        mycnf = mycnf.replace(subStr, sea)
-        if len(mycnf) > 100:
-            mw.writeFile(db_path + '/etc/my.cnf', mycnf)
-
-        if not os.path.exists(filename):
+        # 失败时不能当成功; 统一 utf8mb4(以前用 utf8, 表情等 4 字节字符会变成 ?)
+        from utils.mysql_import import dump_database
+        dump_bin = db_path + '/bin/mariadb-dump'
+        if not os.path.exists(dump_bin):
+            dump_bin = db_path + '/bin/mysqldump'
+        ok, msg = dump_database(dump_bin, name, filename, password=mysql_root or '',
+                                defaults_file=my_conf_path, table=table_name)
+        if not ok:
             endDate = time.strftime('%Y/%m/%d %X', time.localtime())
-            log = "数据库[" + name + "]备份失败!"
+            log = "数据库[" + backup_name + "]备份失败! " + msg
+            mw.writeLog('计划任务', log)
             print("★[" + endDate + "] " + log)
             print("----------------------------------------------------------------------------")
-            return
-
+            return False
 
         endDate = time.strftime('%Y/%m/%d %X', time.localtime())
         outTime = time.time() - startTime
@@ -141,8 +122,11 @@ class backupTools:
         db_name = 'mysql'
         databases = mw.M('databases').dbPos(
             db_path, db_name).field('name').select()
+        ok = True
         for database in databases:
-            self.backupDatabase(database['name'], save)
+            if self.backupDatabase(database['name'], save) is False:
+                ok = False
+        return ok
 
 
 if __name__ == "__main__":
@@ -150,6 +134,9 @@ if __name__ == "__main__":
     type = sys.argv[1]
     if type == 'database':
         if sys.argv[2].startswith('ALL@'):
-            backup.backupDatabaseAll(sys.argv[3])
+            result = backup.backupDatabaseAll(sys.argv[3])
         else:
-            backup.backupDatabase(sys.argv[2], sys.argv[3])
+            result = backup.backupDatabase(sys.argv[2], sys.argv[3])
+        # 备份失败时以非 0 退出, 计划任务日志和手动备份都能看到失败
+        if result is False:
+            sys.exit(1)

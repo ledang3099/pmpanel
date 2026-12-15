@@ -20,13 +20,22 @@ function dbIsMysql() { return DB_MYSQL.indexOf(DB.plugin) > -1; }
 
 // 调用数据库插件
 function dbCall(func, args, cb, opts) {
+    // opts.onFail(msg): 自行处理失败(如批量备份继续下一个), 不弹出错误
+    var onFail = opts && opts.onFail;
+    if (onFail) { opts.onError = onFail; }
     pmPost('/database/call', { name: DB.plugin, func: func, args: JSON.stringify(args || {}) }, function (r) {
-        if (!r.status) { pmResult(r); return; }
+        if (!r.status) { if (onFail) { onFail(r.msg || '操作失败'); } else { pmResult(r); } return; }
         var d = r.data;
-        if (d && typeof d == 'object' && d.status === false) { layer.msg(d.msg || '操作失败', { icon: 2, time: 4000 }); return; }
-        if (d && typeof d == 'object' && (d.status === -1)) { layer.msg(d.msg || '操作失败', { icon: 2, time: 4000 }); return; }
+        if (d && typeof d == 'object' && (d.status === false || d.status === -1)) { if (onFail) { onFail(d.msg); } else { dbFail(d.msg); } return; }
         cb && cb(d);
     }, opts);
+}
+
+// 插件返回的错误(可能包含 mysql 的报错原文)转义后显示; 较长的错误(如导入失败)点击后才关闭
+function dbFail(msg) {
+    msg = String(msg || '操作失败');
+    var long = msg.length > 60;
+    layer.msg(pmEsc(msg), { icon: 2, time: long ? 0 : 4000, shade: long ? 0.3 : 0, shadeClose: true });
 }
 
 function dbRandom(n) {
@@ -468,11 +477,24 @@ function dbUpload(dir, done) {
 
 function dbBatchBackup(items) {
     if (!items.length) return;
-    var i = 0;
+    var i = 0, failed = [];
     (function next() {
-        if (i >= items.length) { layer.msg('已备份 ' + items.length + ' 个数据库', { icon: 1 }); dbLoad(DB.page); return; }
+        if (i >= items.length) {
+            dbLoad(DB.page);
+            if (!failed.length) { layer.msg('已备份 ' + items.length + ' 个数据库', { icon: 1 }); return; }
+            // 逐个列出失败的库和原因, 不能只提示"已备份"
+            var html = '<div class="pd15"><p>成功 ' + (items.length - failed.length) + ' 个, 失败 ' + failed.length + ' 个:</p>';
+            for (var k = 0; k < failed.length; k++) {
+                html += '<p><b>' + pmEsc(failed[k].name) + '</b>: ' + pmEsc(failed[k].msg) + '</p>';
+            }
+            layer.open({ type: 1, title: '批量备份结果', area: ['560px', 'auto'], content: html + '</div>', btn: ['关闭'] });
+            return;
+        }
         var x = items[i++];
-        dbCall(DB.plugin == 'postgresql' ? 'pg_back' : 'set_db_backup', { name: x.name }, next, { loading: '正在备份 ' + x.name + ' (' + i + '/' + items.length + ')...' });
+        dbCall(DB.plugin == 'postgresql' ? 'pg_back' : 'set_db_backup', { name: x.name }, next, {
+            loading: '正在备份 ' + x.name + ' (' + i + '/' + items.length + ')...',
+            onFail: function (msg) { failed.push({ name: x.name, msg: String(msg || '备份失败') }); next(); }
+        });
     })();
 }
 

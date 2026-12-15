@@ -47,6 +47,14 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
   终端和 WebSSH 都依赖它。线程数 32, 不按请求数重启进程。
 - 终端页 Socket.IO 使用长轮询; 输入需合并发送(否则超过 engine.io 单包上限会丢字)。
 - 插件回调模块会按文件修改时间自动重新加载(`web/utils/plugin.py`)。
+- 后台任务(插件安装/更新等)由 `panel_task.py` 通过 `web/utils/task_runner.py` 执行: 整串命令的输出都写进进度日志,
+  失败追加"任务执行失败(退出码 N)"。不要再用 `命令 > 日志` 拼接(重定向只作用于最后一个 && 命令, 1.2.9 因此进度空白)。
+- MySQL/MariaDB 的导入与备份统一走 `web/utils/mysql_import.py`: 边解压边导入、不带 -f、失败即报错;
+  备份先写临时文件, mysqldump 正常结束才改名, 客户端 max_allowed_packet 1G(5.7 的 mysqldump 默认 24M 会在大行处中断)。
+  MySQL 8.0 的 information_schema 大小有 24 小时缓存, 导入后要 ANALYZE TABLE 才显示准确大小。
+- MySQL 插件入口 `plugins/mysql/install.sh`: 卸载不删除 `/www/server/mysql`(保护数据); 安装时目录已存在且不是同版本完整安装就报错退出,
+  从不自动删除(datadir 可能不在默认 data 下)。版本脚本只清理自己本次创建失败的目录。
+- 恢复单个库前不要 RESET MASTER(会清空整个实例的 binlog/GTID); 手动备份 `setDbBackup` 按备份脚本退出码返回结果。
 - 应用市场「更新」: 安装/更新任务成功后由 `web/utils/plugin_revision.py` 在 `data/plugin_revision/` 记录插件部署文件的指纹
   (install.sh、对应 versions/<版本>/、模板等 + info.json 中该版本的上游发行版; 不含面板实时读取的 .py、index.html、js/)。
   指纹变化即显示"有更新"; `/plugins/update` 不卸载, 插件支持 upgrade 的走 `install.sh upgrade`, 否则原地重新执行 `install.sh install`。
@@ -73,4 +81,6 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
   (云端会话没有删除分支的权限, 需在 GitHub 网页上删除)。
 - 未验证: 防火墙 IPv6 屏蔽(测试容器的 ufw 未开 IPv6); PgSQL/MongoDB 页面(测试环境未安装); 应用市场「更新」只用临时插件端到端验证过, 真实插件(如 MySQL)原地更新未实测;
   #28 最后一次提交(16beaae, firewalld 按区域+地址族判断归属、按新 worker 确认重载)未经 Codex 在真实 firewalld 上复核。
+- 未验证: MySQL 5.7 一键安装只在容器里按安装脚本的同样参数编译成功(Ubuntu 24.04 + gcc-11 + OpenSSL 1.1.1w), 容器访问不了 cdn.mysql.com,
+  未在可联网的真实服务器上从下载开始完整跑过。
 - 可改进: 插件中非固定版本的下载没有哈希校验; op_waf 的 GeoIP 数据库固定在 2026.11.25 版本。
