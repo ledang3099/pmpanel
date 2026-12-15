@@ -24,7 +24,14 @@ class MysqlInstallGuardTests(unittest.TestCase):
         server = Path(temp.name) / "server"
         plugin = server / "pmpanel/plugins/mysql"
         (plugin / "versions/5.7").mkdir(parents=True)
-        shutil.copy(ROOT / "plugins/mysql/install.sh", plugin / "install.sh")
+        # 桩 systemctl: 测试机上可能装着系统自带的 mysql.service(GitHub runner 就有), 不能让它影响测试
+        stub = Path(temp.name) / "stub"
+        stub.mkdir()
+        (stub / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+        (stub / "systemctl").chmod(0o755)
+        script = (ROOT / "plugins/mysql/install.sh").read_text()
+        self.assertIn("PATH=/bin:", script)
+        (plugin / "install.sh").write_text(script.replace("PATH=/bin:", "PATH=%s:/bin:" % stub, 1))
         # 版本脚本换成桩: 记录被调用并装出一个 mysql 目录
         (plugin / "versions/5.7/install.sh").write_text(
             "#!/bin/bash\n"
