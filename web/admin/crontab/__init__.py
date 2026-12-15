@@ -131,6 +131,8 @@ def add():
         return mw.returnData(False, '任务名称重复')
 
     cron_id = MwCrontab.instance().add(request_data)
+    if isinstance(cron_id, dict):
+        return cron_id
     if cron_id > 0:
         return mw.returnData(True, '添加成功')
     return mw.returnData(False, '添加失败')
