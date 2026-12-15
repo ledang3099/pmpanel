@@ -76,7 +76,7 @@ pmpanel 是基于 mdserver-web 二次开发的 Linux 服务器管理面板(Apach
 
 ## 待办 / 已知事项
 
-- 已发布 Release 1.2.0、1.2.1、1.2.3、1.2.5、1.2.6、1.2.7、1.2.8(防火墙栏目 PR #26、#28)、1.2.9(PR #29: 应用市场插件更新按钮、网站统计日志列表修复); 下一个要发布 1.2.10(PR #31: MySQL 5.7 安装进度与报错、导入/备份不丢数据)。残留的 `1.22` 标签可在 Tags 页面删除。
+- 已发布 Release 1.2.0、1.2.1、1.2.3、1.2.5、1.2.6、1.2.7、1.2.8(防火墙栏目 PR #26、#28)、1.2.9(PR #29: 应用市场插件更新按钮、网站统计日志列表修复)、1.2.10(PR #31: MySQL 5.7 安装进度与报错、导入/备份不丢数据)。残留的 `1.22` 标签可在 Tags 页面删除。
 - 已合并可删除的分支: `update/plugin-runtime-verification`, `update/plugin-releases`, `fix/panel-audit-debian`, `feat/firewall`, `fix/waf-issue-27`, `fix/plugin-update-webstats`, `fix/mysql-install-import`
   (云端会话没有删除分支的权限, 需在 GitHub 网页上删除)。
 - 未验证: 防火墙 IPv6 屏蔽(测试容器的 ufw 未开 IPv6); PgSQL/MongoDB 页面(测试环境未安装); 应用市场「更新」只用临时插件端到端验证过, 真实插件(如 MySQL)原地更新未实测;
